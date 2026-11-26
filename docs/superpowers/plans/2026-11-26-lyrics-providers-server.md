@@ -1846,7 +1846,8 @@ git commit -m "feat(lyrics): 支持网易云与 QQ 的 pin、搜索与换源"
 追加测试：
 
 ```python
-def test_search_returns_source_field(api):    async def fake_search(params):
+def test_search_returns_source_field(api):
+    async def fake_search(params):
         return [record()]
 
     monkeypatch = pytest.MonkeyPatch()
@@ -1897,12 +1898,12 @@ def test_prefs_accepts_string_pin_id(api):
 def test_settings_roundtrip_new_lyrics_sources(api):
     resp = api.client.post(
         "/api/settings",
-        json={"lyrics_netease": False, "lyrics_qq": False},
+        json={"lyrics_netease": True, "lyrics_qq": True},
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["lyrics_netease"] is False
-    assert data["lyrics_qq"] is False
+    assert data["lyrics_netease"] is True
+    assert data["lyrics_qq"] is True
 ```
 
 - [ ] **Step 2: 运行测试，确认失败**
