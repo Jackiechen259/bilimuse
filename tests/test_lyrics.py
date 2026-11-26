@@ -1416,6 +1416,20 @@ async def test_cached_lrclib_result_is_ignored_when_online_disabled(service, mon
     assert result["reason"] == "disabled"
 
 
+async def test_v2_cache_is_discarded(service, tmp_path):
+    bvid = "BV1xx411c7mD"
+    service.cache_dir.mkdir(parents=True, exist_ok=True)
+    service.cache_path(bvid).write_text(
+        json.dumps({"v": 2, "expires": time.time() + 3600, "pin": None, "result": {
+            "status": "ok", "source": "lrclib", "source_label": "LRCLIB",
+            "synced": True, "offset": 0.0, "lines": [{"t": 1.0, "text": "旧缓存"}],
+            "meta": {}, "reason": "",
+        }}),
+        encoding="utf-8",
+    )
+    assert service._read_cache(bvid, service._read_prefs(bvid)) is None
+
+
 # ---------------------------------------------------------------- 偏好与导入
 
 
@@ -1428,8 +1442,8 @@ def test_preferences_roundtrip_and_clamp(service):
     assert prefs["offset"] == 0.0
 
     prefs = service.update_prefs(BV, pin_source="lrclib", pin_id=123)
-    assert prefs["pin"] == {"source": "lrclib", "id": 123}
-    assert service.preferences(BV)["pin"] == {"source": "lrclib", "id": 123}
+    assert prefs["pin"] == {"source": "lrclib", "id": "123"}
+    assert service.preferences(BV)["pin"] == {"source": "lrclib", "id": "123"}
 
     prefs = service.update_prefs(BV, pin_source=None)
     assert prefs["pin"] is None
@@ -1483,16 +1497,18 @@ async def test_import_rejects_oversized_and_empty(service):
         await service.import_lrc(BV, "   ")
 
 
-async def test_search_returns_at_most_ten(service, monkeypatch):
+async def test_search_returns_at_most_five_per_source(service, monkeypatch):
     async def fake_search(params):
         assert params["q"] == "夜航星"
-        return [record(id=i) for i in range(12)]
+        return [record(id=i) for i in range(1, 13)]
 
     monkeypatch.setattr(service, "_fetch_search", fake_search)
     items = await service.search("夜航星")
-    assert len(items) == 10
-    assert items[0]["id"] == 0
+    assert len(items) == 5
+    assert items[0]["id"] == "1"
+    assert items[0]["source"] == "lrclib"
     assert set(items[0]) >= {
+        "source",
         "id",
         "track",
         "artist",
@@ -1603,7 +1619,7 @@ async def test_pinned_source_skips_cache_and_retries_after_timeout(service, monk
 
     second = await service.resolve(BV)
     assert calls["n"] == 2
-    assert second["meta"]["pin"] == {"source": "lrclib", "id": 999}
+    assert second["meta"]["pin"] == {"source": "lrclib", "id": "999"}
 
 
 async def test_meta_pin_reports_locked_source(service, monkeypatch):
@@ -1616,7 +1632,7 @@ async def test_meta_pin_reports_locked_source(service, monkeypatch):
     monkeypatch.setattr(service, "_fetch_record", fake_record)
     result = await service.resolve(BV, duration=304)
     assert result["status"] == "ok"
-    assert result["meta"]["pin"] == {"source": "lrclib", "id": 31664182}
+    assert result["meta"]["pin"] == {"source": "lrclib", "id": "31664182"}
 
 
 async def test_meta_pin_is_null_without_pin_even_when_cached(service, monkeypatch):

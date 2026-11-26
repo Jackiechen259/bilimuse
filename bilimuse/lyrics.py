@@ -653,10 +653,11 @@ def rank_matches(
     *,
     require_lyrics: bool = True,
 ) -> list[tuple[dict[str, Any], float]]:
-    """过滤并排序 LRCLIB 记录；第一条就是 pick_match 以前返回的最佳记录。
+    """过滤并排序在线来源记录；第一条就是 pick_match 以前返回的最佳记录。
 
-    过滤：器乐/伴奏、没有可用歌词、标题歌手冲突、时长差 > 45s。
-    排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
+    ``require_lyrics=False`` 时允许没有歌词的元数据候选（在线来源先择优再取词）。
+    过滤：器乐/伴奏、没有可用歌词（仅在 require_lyrics 时）、标题歌手冲突、
+    时长差 > 45s。排序：总分降序 → 有同步歌词优先 → 时长更近 → id（按字符串比较）小。
     """
     video = _as_float(video_duration)
     ranked: list[tuple[dict[str, Any], float, bool, float, float]] = []
@@ -853,6 +854,28 @@ def _matched(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _search_items(
+    records: Iterable[Any], source: str, limit: int
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for record in list(records or [])[:limit]:
+        if not isinstance(record, dict):
+            continue
+        items.append(
+            {
+                "source": source,
+                "id": str(record.get("id") or ""),
+                "track": str(record.get("trackName") or ""),
+                "artist": str(record.get("artistName") or ""),
+                "album": str(record.get("albumName") or ""),
+                "duration": int(_as_float(record.get("duration"))),
+                "instrumental": bool(record.get("instrumental")),
+                "synced": bool(str(record.get("syncedLyrics") or "").strip()),
+            }
+        )
+    return items
+
+
 # ---------------------------------------------------------------- 服务
 
 
@@ -959,13 +982,22 @@ class LyricsService:
             prefs["offset_mode"] = "manual" if prefs["offset"] else "auto"
         pin = raw.get("pin")
         if isinstance(pin, dict) and str(pin.get("source") or "") in PIN_SOURCES:
-            pin_id: int | None = None
+            source = str(pin["source"])
+            pin_id: str | None = None
             if pin.get("id") is not None:
                 try:
-                    pin_id = int(pin["id"])
+                    pin_id = str(pin["id"]).strip() or None
                 except (TypeError, ValueError):
                     pin_id = None
-            prefs["pin"] = {"source": str(pin["source"]), "id": pin_id}
+            entry: dict[str, Any] = {"source": source, "id": pin_id}
+            for key in ("track", "artist"):
+                value = pin.get(key)
+                if isinstance(value, str) and value.strip():
+                    entry[key] = value.strip()
+            duration = pin.get("duration")
+            if isinstance(duration, (int, float)) and duration > 0:
+                entry["duration"] = int(duration)
+            prefs["pin"] = entry
         return prefs
 
     def _write_prefs(self, bvid: str, prefs: dict[str, Any]) -> None:
@@ -995,6 +1027,9 @@ class LyricsService:
         offset_mode: Any = _UNSET,
         pin_source: Any = _UNSET,
         pin_id: Any = _UNSET,
+        pin_track: Any = _UNSET,
+        pin_artist: Any = _UNSET,
+        pin_duration: Any = _UNSET,
     ) -> dict[str, Any]:
         """更新并持久化偏好；传 None 表示清除，未传的字段保持不变。"""
         with _PREFS_LOCK:
@@ -1004,6 +1039,9 @@ class LyricsService:
                 offset_mode=offset_mode,
                 pin_source=pin_source,
                 pin_id=pin_id,
+                pin_track=pin_track,
+                pin_artist=pin_artist,
+                pin_duration=pin_duration,
             )
 
     def _update_prefs_unlocked(
@@ -1014,6 +1052,9 @@ class LyricsService:
         offset_mode: Any = _UNSET,
         pin_source: Any = _UNSET,
         pin_id: Any = _UNSET,
+        pin_track: Any = _UNSET,
+        pin_artist: Any = _UNSET,
+        pin_duration: Any = _UNSET,
     ) -> dict[str, Any]:
         if not is_valid_bvid(bvid):
             raise ValueError("bvid 不合法")
@@ -1030,7 +1071,13 @@ class LyricsService:
             if mode == "auto":
                 prefs["offset"] = 0.0
 
-        if pin_source is not _UNSET or pin_id is not _UNSET:
+        if (
+            pin_source is not _UNSET
+            or pin_id is not _UNSET
+            or pin_track is not _UNSET
+            or pin_artist is not _UNSET
+            or pin_duration is not _UNSET
+        ):
             if pin_source is not _UNSET:
                 if pin_source is None:
                     prefs["pin"] = None
@@ -1038,32 +1085,45 @@ class LyricsService:
                     source = str(pin_source).strip().lower()
                     if source not in PIN_SOURCES:
                         raise ValueError("未知的歌词来源")
-                    new_id: int | None = None
+                    new_id: str | None = None
                     if pin_id is not _UNSET and pin_id is not None:
-                        try:
-                            new_id = int(pin_id)
-                        except (TypeError, ValueError):
+                        new_id = str(pin_id).strip()
+                        if not new_id or not valid_source_id(source, new_id):
                             raise ValueError("pin_id 不合法")
-                    elif (
-                        prefs.get("pin")
-                        and prefs["pin"].get("source") == source
-                    ):
+                    elif pin_id is _UNSET and prefs.get("pin") and prefs["pin"].get("source") == source:
                         new_id = prefs["pin"].get("id")
-                    # LRCLIB 必须指定具体候选；B 站字幕按来源锁定即可，
-                    # 阶梯内部会优先挑人工字幕，再退 AI。
-                    if source == "lrclib" and new_id is None:
+                    if source in {"lrclib", "netease", "qq"} and new_id is None:
                         raise ValueError("该来源需要提供 id")
-                    prefs["pin"] = {"source": source, "id": new_id}
-            else:  # 只传了 pin_id
+                    entry: dict[str, Any] = {"source": source, "id": new_id}
+                    for key, raw_value in (
+                        ("track", pin_track),
+                        ("artist", pin_artist),
+                        ("duration", pin_duration),
+                    ):
+                        if raw_value is not _UNSET and raw_value is not None:
+                            entry[key] = raw_value
+                    prefs["pin"] = entry
+            else:  # 只更新 pin 的附加字段 / id
                 if not prefs.get("pin"):
                     raise ValueError("还没有锁定来源")
-                if pin_id is None:
-                    prefs["pin"]["id"] = None
-                else:
-                    try:
-                        prefs["pin"]["id"] = int(pin_id)
-                    except (TypeError, ValueError):
-                        raise ValueError("pin_id 不合法")
+                if pin_id is not _UNSET:
+                    if pin_id is None:
+                        prefs["pin"]["id"] = None
+                    else:
+                        text = str(pin_id).strip()
+                        if not text or not valid_source_id(prefs["pin"]["source"], text):
+                            raise ValueError("pin_id 不合法")
+                        prefs["pin"]["id"] = text
+                for key, raw_value in (
+                    ("track", pin_track),
+                    ("artist", pin_artist),
+                    ("duration", pin_duration),
+                ):
+                    if raw_value is not _UNSET:
+                        if raw_value is None:
+                            prefs["pin"].pop(key, None)
+                        else:
+                            prefs["pin"][key] = raw_value
         self._write_prefs(bvid, prefs)
         return prefs
 
@@ -1097,11 +1157,15 @@ class LyricsService:
             return None
         source = str(result.get("source") or "")
         if result["status"] == "ok":
-            if source not in {"lrclib", "bili"}:
+            if source not in {"lrclib", "bili", "netease", "qq"}:
                 return None
             if source == "lrclib" and not config.settings.lyrics_online:
                 return None
             if source == "bili" and not config.settings.lyrics_bili:
+                return None
+            if source == "netease" and not config.settings.lyrics_netease:
+                return None
+            if source == "qq" and not config.settings.lyrics_qq:
                 return None
         return result
 
@@ -1119,7 +1183,16 @@ class LyricsService:
         }:
             # 来源开关 / 登录态是可变的：这类空结果缓存后用户改设置也看不到新结果
             return
-        if result.get("status") == "ok" and source not in {"lrclib", "bili"}:
+        if result.get("status") == "ok" and source not in {
+            "lrclib",
+            "bili",
+            "netease",
+            "qq",
+        }:
+            return
+        if source == "netease" and not config.settings.lyrics_netease:
+            return
+        if source == "qq" and not config.settings.lyrics_qq:
             return
         ttl = CACHE_TTL if result.get("status") == "ok" else MISS_TTL
         payload = {
@@ -1226,17 +1299,19 @@ class LyricsService:
         bvid: str,
         bili_kind: str,
         bili_entry_id: int | None,
-        matched: Any,
+        online_matched: dict[str, dict[str, Any]],
     ) -> None:
         self._snapshots[bvid] = (
             self._now() + PROBE_SNAPSHOT_TTL,
             {
                 "online": bool(config.settings.lyrics_online),
                 "bili_enabled": bool(config.settings.lyrics_bili),
+                "netease_enabled": bool(config.settings.lyrics_netease),
+                "qq_enabled": bool(config.settings.lyrics_qq),
                 "logged_in": self._logged_in(),
                 "bili_kind": bili_kind,
                 "bili_entry_id": bili_entry_id,
-                "lrclib_matched": matched,
+                "online_matched": dict(online_matched),
             },
         )
         self._snapshots.move_to_end(bvid)
@@ -1244,19 +1319,21 @@ class LyricsService:
             self._snapshots.popitem(last=False)
 
     def _remember_snapshot(self, bvid: str, result: dict[str, Any]) -> None:
-        # 本地 / 演示 / 带 pin 的来源没有完整探测阶梯，不能拿它当换源可用性快照
         if str(result.get("source") or "") in {"local", "demo"}:
             return
         if result.get("status") == "none" and str(result.get("reason") or "") in {
             "timeout",
             "error",
         }:
-            # 瞬时失败不能在 5 分钟内把换源面板锁成「不可用」
             return
         meta = result.get("meta") or {}
         if meta.get("pin"):
             return
-        available = meta.get("available") or {}
+        online_matched: dict[str, dict[str, Any]] = {}
+        matched = meta.get("matched")
+        source = str(result.get("source") or "")
+        if isinstance(matched, dict) and source in {"lrclib", "netease", "qq"}:
+            online_matched[source] = matched
         entry_id: int | None = None
         cached = self._bili_cache.get(bvid)
         if cached is not None:
@@ -1266,9 +1343,9 @@ class LyricsService:
                 entry_id = int(_as_float(entry.get("id")))
         self._store_snapshot(
             bvid,
-            str(available.get("bili") or ""),
+            str((meta.get("available") or {}).get("bili") or ""),
             entry_id,
-            meta.get("matched"),
+            online_matched,
         )
 
     def _snapshot(self, bvid: str) -> dict[str, Any] | None:
@@ -1282,6 +1359,10 @@ class LyricsService:
         if snapshot["online"] != bool(config.settings.lyrics_online):
             return None
         if snapshot["bili_enabled"] != bool(config.settings.lyrics_bili):
+            return None
+        if snapshot["netease_enabled"] != bool(config.settings.lyrics_netease):
+            return None
+        if snapshot["qq_enabled"] != bool(config.settings.lyrics_qq):
             return None
         if snapshot["logged_in"] != self._logged_in():
             return None
@@ -1578,7 +1659,7 @@ class LyricsService:
         tasks = [asyncio.create_task(fill(record)) for record in records]
         if not tasks:
             return
-        done, pending = await asyncio.wait(tasks, timeout=LYRIC_FETCH_BUDGET)
+        _done, pending = await asyncio.wait(tasks, timeout=LYRIC_FETCH_BUDGET)
         for task in pending:
             task.cancel()
         if pending:
@@ -1884,6 +1965,44 @@ class LyricsService:
                     await asyncio.gather(subtitle_task, return_exceptions=True)
                 if pinned is not None:
                     return pinned
+            elif source in PROVIDER_SOURCES and online and pin_id is not None:
+                provider = self.providers.get(source)
+                if provider is not None:
+                    text: str | None = None
+                    try:
+                        text = await provider.lyric(
+                            ProviderTrack(
+                                source=source,
+                                id=str(pin_id),
+                                track=str(pin.get("track") or ""),
+                                artist=str(pin.get("artist") or ""),
+                                duration=_as_float(pin.get("duration")),
+                            )
+                        )
+                    except httpx.TimeoutException:
+                        saw_timeout = True
+                    except Exception:
+                        saw_error = True
+                    if text:
+                        record = {
+                            "source": source,
+                            "id": str(pin_id),
+                            "trackName": str(pin.get("track") or ""),
+                            "artistName": str(pin.get("artist") or ""),
+                            "albumName": "",
+                            "duration": _as_float(pin.get("duration")),
+                            "instrumental": False,
+                            "syncedLyrics": text,
+                            "plainLyrics": "",
+                        }
+                        result = self._record_result(record, available)
+                        if result is not None:
+                            if result.get("synced") and bili_enabled and logged_in:
+                                subtitle = await self._calibration_lines(bvid)
+                                result = self._calibrate(
+                                    bvid, result, prefs, record, subtitle
+                                )
+                            return result
             elif source == "bili" and bili_enabled and logged_in:
                 pinned_tracks = await ensure_tracks()
                 entry = None
@@ -2046,16 +2165,13 @@ class LyricsService:
         if not is_valid_bvid(bvid):
             raise ValueError("bvid 不合法")
         if is_demo_bvid(bvid):
-            return [
-                {
-                    "source": "local",
-                    "available": self._local_exists(bvid),
-                    "label": "本地歌词",
-                },
-                {"source": "bili", "available": False, "label": "B 站字幕"},
-                {"source": "lrclib", "available": False, "label": "LRCLIB"},
-                {"source": "demo", "available": True, "label": "演示歌词"},
-            ]
+            return self._source_items(
+                self._local_exists(bvid),
+                "",
+                None,
+                {},
+                demo=True,
+            )
 
         snapshot = self._snapshot(bvid)
         if snapshot is not None:
@@ -2063,7 +2179,7 @@ class LyricsService:
                 self._local_exists(bvid),
                 str(snapshot.get("bili_kind") or ""),
                 snapshot.get("bili_entry_id"),
-                snapshot.get("lrclib_matched"),
+                dict(snapshot.get("online_matched") or {}),
                 demo=False,
             )
 
@@ -2087,48 +2203,33 @@ class LyricsService:
             except Exception:
                 kind = ""
 
-        lrclib_item: dict[str, Any] = {
-            "source": "lrclib",
-            "available": False,
-            "label": "LRCLIB",
-        }
+        online_matched: dict[str, dict[str, Any]] = {}
         if online:
             candidates = title_candidates(title, upper)
-            matched = None
             if candidates:
                 effective_duration = _as_float(duration)
                 if effective_duration <= 0:
                     effective_duration = self._page_duration(bvid)
                 try:
-                    ranked = await self._search_lrclib(
-                        candidates, clean_title(title), upper, effective_duration
+                    ranked, _timeout, _error = await self._search_all_online(
+                        candidates,
+                        clean_title(title),
+                        upper,
+                        effective_duration,
                     )
                 except Exception:
                     ranked = []
-                if ranked:
-                    matched = ranked[0]
-            if matched is not None:
-                record = matched[0]
-                lrclib_item = {
-                    "source": "lrclib",
-                    "available": True,
-                    "label": "LRCLIB",
-                    "matched": {
-                        "id": int(_as_float(record.get("id"))),
-                        "track": str(record.get("trackName") or ""),
-                        "artist": str(record.get("artistName") or ""),
-                        "duration": int(_as_float(record.get("duration"))),
-                    },
-                }
+                for record, _score in ranked:
+                    source = str(record.get("source") or "")
+                    if source and source not in online_matched:
+                        online_matched[source] = _matched(record)
 
-        self._store_snapshot(
-            bvid, kind, bili_entry_id, lrclib_item.get("matched")
-        )
+        self._store_snapshot(bvid, kind, bili_entry_id, online_matched)
         return self._source_items(
             self._local_exists(bvid),
             kind,
             bili_entry_id,
-            lrclib_item.get("matched"),
+            online_matched,
             demo=False,
         )
 
@@ -2137,7 +2238,7 @@ class LyricsService:
         local_available: bool,
         bili_kind: str,
         bili_entry_id: int | None,
-        lrclib_matched: Any,
+        online_matched: dict[str, dict[str, Any]],
         *,
         demo: bool,
     ) -> list[dict[str, Any]]:
@@ -2155,77 +2256,154 @@ class LyricsService:
             bili_item["kind"] = bili_kind
         if bili_entry_id is not None:
             bili_item["id"] = int(bili_entry_id)
-        lrclib_item: dict[str, Any] = {
-            "source": "lrclib",
-            "available": lrclib_matched is not None,
-            "label": "LRCLIB",
-        }
-        if lrclib_matched is not None:
-            lrclib_item["matched"] = lrclib_matched
-        return [
+        items: list[dict[str, Any]] = [
             {"source": "local", "available": local_available, "label": "本地歌词"},
             bili_item,
-            lrclib_item,
-            {"source": "demo", "available": demo, "label": "演示歌词"},
         ]
+        for source, source_label_text in (
+            ("lrclib", "LRCLIB"),
+            ("netease", "网易云音乐"),
+            ("qq", "QQ 音乐"),
+        ):
+            matched = online_matched.get(source)
+            item: dict[str, Any] = {
+                "source": source,
+                "available": matched is not None,
+                "label": source_label_text,
+            }
+            if matched is not None:
+                item["matched"] = matched
+            items.append(item)
+        items.append({"source": "demo", "available": demo, "label": "演示歌词"})
+        return items
 
     async def search(self, query: str) -> list[dict[str, Any]]:
-        """LRCLIB 关键词搜索，最多 10 条；任何错误都退化成空列表。"""
+        """LRCLIB / 网易云 / QQ 关键词搜索；按来源分组，每组最多 5 条。"""
         keyword = str(query or "").strip()
         if not keyword or not config.settings.lyrics_online:
             return []
-        try:
-            records = await self._search_cached({"q": keyword})
-        except Exception:
-            return []
-        items: list[dict[str, Any]] = []
-        for record in (records or [])[:MAX_SEARCH_RESULTS]:
-            if not isinstance(record, dict):
-                continue
-            items.append(
-                {
-                    "id": int(_as_float(record.get("id"))),
-                    "track": str(record.get("trackName") or ""),
-                    "artist": str(record.get("artistName") or ""),
-                    "album": str(record.get("albumName") or ""),
-                    "duration": int(_as_float(record.get("duration"))),
-                    "instrumental": bool(record.get("instrumental")),
-                    "synced": bool(str(record.get("syncedLyrics") or "").strip()),
-                }
-            )
-        return items[:MAX_SEARCH_RESULTS]
 
-    async def use_lrclib(
+        async def lrclib_items() -> list[dict[str, Any]]:
+            try:
+                records = await self._search_cached({"q": keyword})
+            except Exception:
+                return []
+            return _search_items(records, "lrclib", MAX_SEARCH_RESULTS_PER_SOURCE)
+
+        tasks: list[tuple[str, asyncio.Task[list[dict[str, Any]]]]] = [
+            ("lrclib", asyncio.create_task(lrclib_items()))
+        ]
+        for source, provider in self._enabled_providers().items():
+            async def provider_items(
+                source: str = source, provider: LyricsProvider = provider
+            ) -> list[dict[str, Any]]:
+                records = await self._provider_records_cached(provider, keyword)
+                return _search_items(
+                    records, source, MAX_SEARCH_RESULTS_PER_SOURCE
+                )
+
+            tasks.append((source, asyncio.create_task(provider_items())))
+
+        items: list[dict[str, Any]] = []
+        done, pending = await asyncio.wait(
+            [task for _source, task in tasks], timeout=SEARCH_PANEL_BUDGET
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for source, task in tasks:
+            if task not in done:
+                continue
+            try:
+                items.extend(task.result())
+            except Exception:
+                continue
+        return items[:MAX_SEARCH_RESULTS_TOTAL]
+
+    async def use_source(
         self,
         bvid: str,
-        lrclib_id: Any,
-        title: str = "",
-        upper: str = "",
+        source: Any,
+        item_id: Any,
+        *,
+        track: str = "",
+        artist: str = "",
         duration: Any = 0,
     ) -> dict[str, Any]:
-        """采用某条 LRCLIB 候选并锁定，后续解析直接用这条。"""
+        """采用某条候选并锁定；LRCLIB / 网易云 / QQ 都要求具体 id。"""
         if not is_valid_bvid(bvid):
             raise ValueError("bvid 不合法")
+        origin = str(source or "lrclib").strip().lower()
+        if origin not in {"lrclib", *PROVIDER_SOURCES}:
+            raise ValueError("未知的歌词来源")
         if not config.settings.lyrics_online:
             return none_result("disabled")
-        try:
-            record = await self._fetch_record(int(lrclib_id))
-        except httpx.TimeoutException:
-            return none_result("timeout")
-        except Exception:
-            return none_result("error")
-        if not record:
+        item_id = str(item_id or "").strip()
+        if not item_id or not valid_source_id(origin, item_id):
+            raise ValueError("id 不合法")
+
+        record: dict[str, Any] | None = None
+        if origin == "lrclib":
+            try:
+                fetched = await self._fetch_record(int(item_id))
+            except httpx.TimeoutException:
+                return none_result("timeout")
+            except Exception:
+                return none_result("error")
+            if fetched:
+                record = {**fetched, "source": "lrclib", "id": str(fetched.get("id"))}
+        else:
+            provider = self.providers.get(origin)
+            if provider is None:
+                return none_result("disabled")
+            try:
+                text = await provider.lyric(
+                    ProviderTrack(
+                        source=origin,
+                        id=item_id,
+                        track=str(track or ""),
+                        artist=str(artist or ""),
+                        duration=_as_float(duration),
+                    )
+                )
+            except httpx.TimeoutException:
+                return none_result("timeout")
+            except Exception:
+                return none_result("error")
+            if text:
+                record = {
+                    "source": origin,
+                    "id": item_id,
+                    "trackName": str(track or ""),
+                    "artistName": str(artist or ""),
+                    "albumName": "",
+                    "duration": _as_float(duration),
+                    "instrumental": False,
+                    "syncedLyrics": text,
+                    "plainLyrics": "",
+                }
+        if record is None:
             return none_result("not_found")
 
         async with self._lock_for(bvid):
             prefs = self._read_prefs(bvid)
-            result = self._lrclib_result(record, _empty_available())
+            result = self._record_result(record, _empty_available())
             if result is None:
                 return none_result("not_found")
-            prefs["pin"] = {
-                "source": "lrclib",
-                "id": int(_as_float(record.get("id"))) or int(lrclib_id),
-            }
+            if origin == "lrclib":
+                track = str(record.get("trackName") or track)
+                artist = str(record.get("artistName") or artist)
+                if _as_float(record.get("duration")) > 0:
+                    duration = _as_float(record.get("duration"))
+            entry: dict[str, Any] = {"source": origin, "id": item_id}
+            if track:
+                entry["track"] = str(track)
+            if artist:
+                entry["artist"] = str(artist)
+            if _as_float(duration) > 0:
+                entry["duration"] = int(_as_float(duration))
+            prefs["pin"] = entry
             if result.get("synced"):
                 subtitle = await self._calibration_lines(bvid)
                 result = self._calibrate(bvid, result, prefs, record, subtitle)
@@ -2235,6 +2413,18 @@ class LyricsService:
             _with_pin(result, prefs)
             self._write_cache(bvid, result, prefs)
             return result
+
+    async def use_lrclib(
+        self,
+        bvid: str,
+        lrclib_id: Any,
+        title: str = "",
+        upper: str = "",
+        duration: Any = 0,
+    ) -> dict[str, Any]:
+        return await self.use_source(
+            bvid, "lrclib", lrclib_id, duration=duration
+        )
 
     # ------------------------------------------------------------ 本地文件
 

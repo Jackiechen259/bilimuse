@@ -447,3 +447,74 @@ async def test_failed_top_lyric_fetch_falls_through_to_next(tmp_path, monkeypatc
     assert result["meta"]["matched"]["id"] == "2"
     assert [line["text"] for line in result["lines"]] == ["夜航星", "第二行"]
     assert set(provider.lyric_ids) == {"1", "2"}
+
+
+# ---------------------------------------------------------------- pin / 搜索 / 换源
+
+
+async def test_pin_netease_by_id_returns_provider_lyrics(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [],
+        lyric_text="[00:01.00]夜航星",
+    )
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+    bvid = "BV1xx411c7mD"
+    service.update_prefs(
+        bvid, pin_source="netease", pin_id="1910486894",
+        pin_track="夜航星", pin_artist="不才", pin_duration=304,
+    )
+    result = await service.resolve(bvid, "", "", 0)
+    assert result["status"] == "ok"
+    assert result["source"] == "netease"
+    assert result["meta"]["matched"]["id"] == "1910486894"
+    assert result["meta"]["matched"]["track"] == "夜航星"
+    assert netease.lyric_ids == ["1910486894"]
+
+
+async def test_search_groups_sources_and_marks_them(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)],
+    )
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+
+    async def fake_search(params):
+        return [
+            {
+                "id": 31664182,
+                "trackName": "夜航星",
+                "artistName": "不才",
+                "albumName": "",
+                "duration": 304,
+                "instrumental": False,
+                "syncedLyrics": "[00:01.00]夜航星",
+                "plainLyrics": "",
+            }
+        ]
+
+    monkeypatch.setattr(service, "_fetch_search", fake_search)
+    items = await service.search("夜航星")
+    assert [item["source"] for item in items] == ["lrclib", "netease", "qq"]
+    assert all(isinstance(item["id"], str) for item in items)
+
+
+async def test_sources_lists_netease_and_qq(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+    )
+    qq = FakeProvider("qq", [])
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+    items = await service.sources(
+        "BV1xx411c7mD", title="夜航星 - 不才", upper="不才", duration=304
+    )
+    by_source = {item["source"]: item for item in items}
+    assert set(by_source) == {"local", "bili", "lrclib", "netease", "qq", "demo"}
+    assert by_source["netease"]["available"] is True
+    assert by_source["netease"]["matched"]["id"] == "1"
+    assert by_source["qq"]["available"] is False
