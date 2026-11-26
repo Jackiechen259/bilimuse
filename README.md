@@ -16,7 +16,7 @@ BiliMuse 把这两件事一起解决：扫码登录后直接列出你的收藏�
 - **收藏夹显示管理**：桌面 / 网页版在设置里、安卓版在独立的「收藏夹管理」页逐项开关，支持一键全选 / 一键全不选；只影响本机列表，不会取消 B 站收藏，新收藏夹默认显示
 - **音质优先**：Hi-Res 无损 → 杜比全景声 → 最高码率（192K/132K/64K）
 - **播放详情页**：大封面 + 走带 + 播放队列组成的一屏播放器；BTR 遥测收进底部「传输详情」抽屉。扁平版式：方形封面、1px 细线、粉色播放头贯穿进度与当前项；`F` 打开、`Esc` 返回、`Q` 收起队列；窗口不高时自动换成封面在左、走带在右的横向布局
-- **整页同步歌词**：三端一致的整页同步歌词，走带「词」键或 `L` 打开；来源依次为本地 LRC、B 站人工字幕、LRCLIB、B 站 AI 字幕，界面始终标注来源；LRCLIB 命中且本视频有字幕时自动校准整首偏移并标注「自动校准」；支持点行跳转、偏移 ±0.5s、导入 `.lrc`；网页 / 桌面版还可搜索并锁定 LRCLIB 候选、换源；只有打开歌词视图时才请求，失败不影响播放。设计见 [docs/LYRICS.md](docs/LYRICS.md)
+- **整页同步歌词**：三端一致的整页同步歌词，走带「词」键或 `L` 打开；来源依次为本地 LRC、B 站人工字幕、在线并行择优（LRCLIB / 网易云音乐 / QQ 音乐）、B 站 AI 字幕，界面始终标注来源；命中同步歌词且本视频有字幕时自动校准整首偏移；支持点行跳转、偏移 ±0.5s、导入 `.lrc`、搜索并锁定候选；只有打开歌词视图时才请求，失败不影响播放。设计见 [docs/LYRICS.md](docs/LYRICS.md)
 - **现代扁平界面（Flat Press）**：纯色表面、1px 细线、硬边封面与 B 站粉播放头；粉色只出现在播放、进度、选中项与主按钮。去掉了渐变、玻璃模糊、阴影、噪点与装饰性光效，保留 120–380ms 的页面进入、首屏错峰与内容切换动效。设计语言见 [docs/DESIGN.md](docs/DESIGN.md)
 - **三套界面风格（三端）**：墨（深色）/ 纸（浅色白色）/ 米（暖调纸面），网页 / 桌面在侧栏底部、播放详情顶栏或设置 → 外观切换，Android 在设置 → 界面 → 界面风格切换；三套主题共用同一套扁平令牌，粉色只标记播放与选中。选择会写入本机设置，重启或换端口后仍然保留
 - **BTR 引擎**：多 Range 并发、多 CDN 竞速、慢块对冲、断点续传、按实测速度加权调度；起播不等全部测速，并发随线路自适应，节点 / 分块 / 速度在播放器右下角实时可见
@@ -244,17 +244,18 @@ bilimuse/
 | `POST` | `/api/track` | 解析音轨：`{"bvid": "..."}` → 流 ID、大小、音质、节点数 |
 | `GET/HEAD` | `/api/stream/{id}` | 音频流，支持 `Range` |
 | `GET` | `/api/stats/{id}` | 引擎实时指标（节点、块、速度、对冲） |
-| `GET/POST/DELETE` | `/api/lyrics/{bvid}` 及 `/sources`、`/prefs`、`/search`、`/use` | 歌词解析与来源、导入 / 删除本地 LRC、LRCLIB 搜索与锁定、偏移偏好 |
+| `GET/POST/DELETE` | `/api/lyrics/{bvid}` 及 `/sources`、`/prefs`、`/search`、`/use` | 歌词解析与来源、导入 / 删除本地 LRC、在线来源（LRCLIB / 网易云 / QQ）搜索与锁定、偏移偏好 |
 | `GET/POST` | `/api/settings` | 开关 BTR、并发数、块大小、无损偏好、音量、自动播放、隐藏收藏夹 ID、界面主题（`ink` / `paper` / `cream`）；持久化到 `settings.json` |
 
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest -q      # 199 passed（共收集 200 个用例）
+.venv/bin/python -m pytest -q      # 231 passed（共收集 232 个用例；1 个既有的平台相关失败）
 ```
 
-歌词功能与匹配优化相关共 154 个 Python 用例，全部离线（FakeBili / monkeypatch），见
-`tests/test_lyrics.py` / `tests/test_lyrics_api.py` / `tests/test_lyrics_offset.py`。本机 Windows 上除既有的
+歌词功能与匹配优化相关共 186 个 Python 用例，全部离线（FakeBili / monkeypatch），见
+`tests/test_lyrics.py` / `tests/test_lyrics_api.py` / `tests/test_lyrics_offset.py` /
+`tests/test_lyrics_providers.py`。本机 Windows 上除既有的
 `test_launcher.py::test_port_conflict_raises`（`SO_REUSEADDR` 的平台语义差异，与歌词无关）外，
 机器负载高时 `tests/test_btr.py` 的计时断言也会偶发失败（单独重跑通过）。
 
@@ -277,8 +278,8 @@ cd android && ./gradlew :app:testDebugUnitTest
 - Hi-Res / 杜比音轨需要大会员账号，普通账号最高 192K
 - 番剧、付费课程、部分版权内容拿不到 dash 流，会返回错误
 - 只读收藏夹，不做收藏 / 投币 / 评论等写操作
-- 歌词依赖 B 站字幕与 LRCLIB，冷门 / 自制视频可能没有歌词
-- LRCLIB 匹配的是歌曲版本，视频带前奏 / 口白时整首可能偏移：LRCLIB 与 B 站字幕同时可用时会自动校准并标注「自动校准」，仍可用 ±0.5s 手动微调
+- 歌词依赖 B 站字幕与在线曲库（LRCLIB / 网易云音乐 / QQ 音乐），冷门 / 自制视频可能没有歌词；网易云与 QQ 走非官方接口，限流或改版时只会让该来源暂时不可用
+- 在线歌词匹配的是歌曲版本，视频带前奏 / 口白时整首可能偏移：命中同步歌词且 B 站字幕可用时会自动校准并标注「自动校准」，仍可用 ±0.5s 手动微调
 - B 站 AI 字幕是语音识别，可能有错字
 - 默认只监听 `127.0.0.1`，**不要直接暴露到公网**：它是一个带登录态的本机代理
 - 单进程内存缓存 48 条音轨的流信息（不含音频数据）

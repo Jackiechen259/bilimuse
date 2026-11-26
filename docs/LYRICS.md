@@ -5,8 +5,8 @@
 
 原则只有两条：
 
-1. **不伪造歌词。** 每一行歌词都必须能说清来源（本地文件 / B 站字幕 / LRCLIB / 演示），
-   界面上始终标注。宁可显示「没有找到歌词」，也不猜测、不编造。
+1. **不伪造歌词。** 每一行歌词都必须能说清来源（本地文件 / B 站字幕 / LRCLIB /
+   网易云音乐 / QQ 音乐 / 演示），界面上始终标注。宁可显示「没有找到歌词」，也不猜测、不编造。
 2. **歌词永远不能影响播放。** 没打开歌词视图就不发歌词请求；断网、超时、接口变动都只
    退化成空状态，播放链路（BTR、音轨选择、队列）一行不改。
 
@@ -18,7 +18,7 @@
 本地 LRC（文件存在即最高优先）
   → 用户锁定的来源（pin）
   → B 站人工字幕（lan 不以 ai- 开头）
-  → LRCLIB（得分 ≥ 0.62）
+  → 在线并行择优（LRCLIB / 网易云音乐 / QQ 音乐）
   → B 站 AI 字幕（过滤占位内容后至少 4 行有效文本）
   → none
 ```
@@ -30,9 +30,13 @@ LRC 仍然排在演示歌词前面。
 
 - 本地文件是用户自己的选择，必须最优先。
 - 人工字幕是 UP 主/观众逐句录入的，时间轴与本视频音频完全一致，词也准确。
-- LRCLIB 词最准，但 B 站视频常带前奏、口白、Live 垫场，整首会整体偏移几秒——所以
-  LRCLIB 命中后会用同视频的 B 站字幕自动校准整首偏移，并保留手动微调。它排在人工字幕之后、AI 字幕之前。
+- 在线三个来源（LRCLIB / 网易云 / QQ）并行搜索、按统一分数择优：LRCLIB 词最准，
+  网易云与 QQ 的中文曲库覆盖更全。B 站视频常带前奏、口白、Live 垫场，整首会整体偏移几秒——
+  所以在线来源命中后会用同视频的 B 站字幕自动校准整首偏移，并保留手动微调。它们排在人工字幕之后、AI 字幕之前。
 - AI 字幕是本视频音频的语音识别，时间轴准，但歌词经常转错，只能兜底。
+
+存在 B 站人工字幕时直接返回，**不会发出任何在线搜索请求**；`lyrics_online` 是三个在线
+来源的总开关，`lyrics_netease` / `lyrics_qq` 再分别门控网易云与 QQ。
 
 ## LRC 解析
 
@@ -47,7 +51,7 @@ LRC 仍然排在演示歌词前面。
 - 编码：先 `utf-8-sig`，失败退 `gbk`，再失败 `utf-8` 且 `errors="replace"`。
 - 文件大小上限 256 KB，解析行数上限 2000（超出部分截断）。
 - 没有任何时间标签的文本视为**静态歌词**：`synced=false`，按行原样展示，不跟随、不显示偏移控件。
-## 标题清洗与 LRCLIB 匹配
+## 标题清洗与在线匹配
 
 B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤勇者 陈奕迅` 直接搜索返回空数组），
 所以先清洗再匹配：
@@ -63,35 +67,137 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
    - 同一分隔的**反向** `(右, 左)` 也作为候选（兼容「歌手 - 歌名」写法）；
    - 再取 `《》/「」/『』` 里的内容当歌名，括号外其余文字当歌手；
    - 都没有时整串当歌名，UP 主名当歌手提示。
-4. 查询计划（去重后最多 4 条，全部并行）：
-   - 候选 1 `track_name=<track>&artist_name=<artist>`（artist 为空则省略）；
-   - 候选 2 同上；
-   - `q=<清洗后的完整标题>`；
-   - 候选 1 单独 `track_name`。
+4. 查询计划：
+   - LRCLIB（去重后最多 4 条，全部并行）：
+     - 候选 1 `track_name=<track>&artist_name=<artist>`（artist 为空则省略）；
+     - 候选 2 同上；
+     - `q=<清洗后的完整标题>`；
+     - 候选 1 单独 `track_name`。
+   - 网易云 / QQ（每个来源独立执行，去重后最多 3 条）：
+     - 候选 1 `<track> <artist>`（artist 为空则只用 track）；
+     - 候选 2 `<track>`（与候选 1 不同才加）；
+     - 候选 3 `clean_title(title)`。
 5. 打分（0–1）：`track*0.6 + artist*0.2 + duration*0.2`
    - track：归一化后完全相等 1.0；一方包含另一方 0.8；字符二元组重合率；否则 0。
    - artist：与候选歌手或 UP 主归一化后相等 0.9、包含 0.5，否则 0。
      歌手串按 `, & / 、 ; feat. ft. featuring` 拆分后交叉比较（`A feat. B` 能匹配 `A`）。
-   - duration：`diff = |候选时长 - 视频时长|` 秒；`diff ≤ 2` 得 1.0，否则
-     `max(0, 1 - (diff - 2) / 60)`。请求未带时长时用 B 站 `page_info.duration` 兜底。
+     网易云 / QQ 的多个歌手先用 `/` 拼接，再交给同一套拆分逻辑。
+   - duration：三家统一成秒再算。`diff = |候选时长 - 视频时长|` 秒；`diff ≤ 2` 得 1.0，
+     否则 `max(0, 1 - (diff - 2) / 60)`。请求未带时长时用 B 站 `page_info.duration` 兜底。
+     网易云的毫秒值在 provider 层除以 1000；QQ 的 `interval` 本身是秒。
 6. 硬过滤（打分前）：
    - 直接丢弃 `instrumental=true` 或曲名含 `伴奏 / 纯音乐 / off vocal / inst / karaoke` 的条目；
-   - 直接丢弃 `syncedLyrics` 与 `plainLyrics` 都为空的条目；
+   - LRCLIB 直接丢弃 `syncedLyrics` 与 `plainLyrics` 都为空的条目；网易云 / QQ 的搜索
+     结果先参与打分，前 5 条再统一拉取歌词，没有歌词的候选自然被跳过；
    - 标题解析出的歌手与记录歌手都已知且 `artist_score == 0`（UP 主也对不上）时拒绝；
    - 两侧时长都已知且差 > 45s 时拒绝。
-7. 接受条件：总分 ≥ **0.62** 且 track 分 ≥ **0.7**。排序：总分降序 → 有可解析
-   `syncedLyrics` 优先 → 时长更近 → id 小；前 3 条依次尝试，某条没有可用歌词时自动看次选。
-8. `q=` 与各候选查询的结果合并、按 id 去重后**全局择优**，不再「先到先得」。
-9. 结果里必须带上 `matched`（歌名、歌手、时长、LRCLIB id），界面要显示——选错歌时用户能看出来并自己改。
+7. 接受条件：总分 ≥ **0.62** 且 track 分 ≥ **0.7**。三家结果归一化（统一 `source`、
+   字符串 `id`、秒制时长）后合并，按同一套分数排序：总分降序 → 有可解析同步歌词优先 →
+   时长更近 → **来源优先级（LRCLIB > 网易云 > QQ）** → id 字典序。
+   来源优先级只在完全同分时用于 tie-break，不改变原有正确匹配。
+8. 取排序后的前 5 条；其中网易云 / QQ 还没有歌词正文的，并行拉取歌词（最多 5 个请求，
+   预算 3 秒），再按排名顺序取第一条有可用歌词的记录。某条拉取失败时自动看次选。
+9. `q=` 与各候选查询的结果合并、按 `(source, id)` 去重后**全局择优**，不再「先到先得」。
+10. 结果里必须带上 `matched`（`source`、字符串 `id`、歌名、歌手、时长），界面要显示——
+    选错歌时用户能看出来并自己改。
 
-### LRCLIB 查询与缓存
+### 在线查询与缓存
 
-- 每首歌最多 4 条查询并行；单请求仍 6s 超时，整轮总预算 7s，超时未完成的查询取消，
-  已完成的结果照常参与择优。全局并发上限 4，429/5xx 仍不重试。
-- 查询结果只驻内存（不落盘）：正结果缓存 1 小时、空结果 10 分钟，最多 128 条；
-  同一组查询参数的在途请求会合并，不同视频的同一首歌不会重复打 LRCLIB。
-- 换源面板复用最近 5 分钟的解析快照（B 站轨道、LRCLIB 匹配结果），resolve 后紧接着
-  打开换源不会重复请求。
+- LRCLIB 每首歌最多 4 条查询并行；网易云 / QQ 各自最多 3 条关键词搜索。单请求 6s 超时，
+  在线搜索阶段整轮总预算 7s，歌词拉取阶段预算 3s；超时未完成的任务取消，已完成的结果
+  照常参与择优。LRCLIB 全局并发上限 4；网易云 / QQ 每个来源最多 3 条关键词并行，不重试。
+- 429 / 5xx / 加密响应 / 非预期结构一律视为该来源本轮不可用，不影响其他来源。
+- 查询结果只驻内存（不落盘）：正结果缓存 1 小时、空结果 10 分钟，最多 128 条，三家共享
+  同一个 LRU；缓存键是 `(source, 查询参数)`，同一组查询的在途请求会合并。
+- 换源面板复用最近 5 分钟的解析快照（B 站轨道、三家在线来源的 matched 结果），resolve 后
+  紧接着打开换源不会重复请求；在线 / B 站 / 网易云 / QQ 任一开关或登录态变化都会让快照失效。
+
+## 网易云音乐
+
+非官方网页接口，只作为 best-effort 来源；结构变化或限流时该来源本轮不可用，不影响
+LRCLIB 与 QQ。
+
+搜索：
+
+```
+GET https://music.163.com/api/search/get
+    ?s=<关键词>&type=1&limit=10&offset=0
+Referer: https://music.163.com/
+Cookie: os=pc
+```
+
+响应 `result.songs[]` 的字段映射：
+
+- `id`：数字，对外统一转字符串（如 `"1910486894"`）；
+- `name`：曲名；
+- `artists[].name`：歌手，按 `/` 拼接；
+- `album.name`：专辑；
+- `duration`：毫秒，归一化成秒（除以 1000）。
+
+歌词：
+
+```
+GET https://music.163.com/api/song/lyric?id=<id>&lv=-1&kv=-1&tv=-1
+Referer: https://music.163.com/
+Cookie: os=pc
+```
+
+取 `lrc.lyric`（标准 LRC），交给现有解析器。`nolyric == true`、`uncollected == true`
+或歌词为空都视为没有歌词；`tlyric`（翻译）与 `klyric` 不读取。
+
+缺少 `Cookie: os=pc` 时响应会变成 `{"result": "<十六进制密文>"}`；这种结构一律视为
+未命中，不尝试解密。
+
+## QQ 音乐
+
+非官方网页接口，同样只作为 best-effort 来源。
+
+搜索：
+
+```
+POST https://u.y.qq.com/cgi-bin/musicu.fcg
+Referer: https://y.qq.com/
+Content-Type: application/json
+
+{
+  "comm": {"ct": "19", "cv": "1859", "uin": "0"},
+  "req": {
+    "method": "DoSearchForQQMusicDesktop",
+    "module": "music.search.SearchCgiService",
+    "param": {
+      "grp": 1, "num_per_page": 10, "page_num": 1,
+      "query": "<关键词>", "search_type": 0
+    }
+  }
+}
+```
+
+响应 `req.data.body.song.list[]` 的字段映射：
+
+- `mid`：字符串 id（如 `"001HGu5r2X2t6f"`）；
+- `title`：曲名；
+- `singer[].name`：歌手，按 `/` 拼接；
+- `album.name`：专辑；
+- `interval`：时长，单位本来就是秒，不再换算。
+
+歌词：
+
+```
+POST https://u.y.qq.com/cgi-bin/musicu.fcg
+{
+  "comm": {"ct": "19", "cv": "1859", "uin": "0"},
+  "req": {
+    "method": "GetPlayLyricInfo",
+    "module": "music.musichallSong.PlayLyricInfo",
+    "param": {"songMid": "<mid>", "format": 1}
+  }
+}
+```
+
+`req.data.lyric` 是 **base64 编码的 UTF-8 LRC**，先 base64 解码再交给现有解析器。
+`retcode != 0`、缺少字段或歌词为空都视为没有歌词；`req.data.trans`（翻译）不读取。
+
+实测 QQ 偶尔对单关键词返回空列表，因此每个来源会尝试最多 3 个查询关键词。
 
 ## B 站字幕
 
@@ -115,16 +221,21 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 | 内容 | 路径 | 说明 |
 | --- | --- | --- |
 | 用户导入的 LRC | `CONFIG_DIR/lyrics/<bvid>.lrc` | 永久；统一按 UTF-8 写入 |
-| 用户偏好 | `CONFIG_DIR/lyrics/<bvid>.json` | `{offset, offset_mode, pin: {source, id}}`，`offset_mode ∈ auto/manual`，`source ∈ local/bili/lrclib/demo` |
+| 用户偏好 | `CONFIG_DIR/lyrics/<bvid>.json` | `{offset, offset_mode, pin: {source, id, track?, artist?, duration?}}`，`offset_mode ∈ auto/manual`，`source ∈ local/bili/lrclib/netease/qq/demo`；`id` 统一为字符串 |
 | 抓取缓存 | `CACHE_DIR/lyrics/<bvid>.json` | 命中缓存 30 天、未命中缓存 6 小时 |
 | 演示歌词 | 代码常量 | 不落盘、不联网 |
 
 - `bvid` 必须匹配 `^[A-Za-z0-9]{1,24}$`，否则接口返回 400，任何情况下都不拼路径。
-- 缓存键是 `bvid`；缓存内容带 `v`（结构版本，当前为 2），版本不符直接丢弃。
+- 缓存键是 `bvid`；缓存内容带 `v`（结构版本，当前为 **3**），版本不符直接丢弃
+  （v2 及更早的缓存会在下次解析时被覆盖）。
+- 缓存来源白名单为 `lrclib` / `bili` / `netease` / `qq`；读取时若对应来源开关已关闭，
+  该缓存直接丢弃，避免关闭开关后仍展示旧来源歌词。
 - `disabled` / `not_logged_in` 的空结果不写缓存（开关 / 登录态会变，缓存会遮蔽新结果）。
 - 有 `pin` 时跳过缓存读取，每次都真正尝试 pin；非 pin 来源的降级结果也不写缓存。
-- 同一 `bvid` 的解析用锁合并并发请求，避免切歌/重试时重复打 LRCLIB；锁表过大时清理已释放的锁。
-- `refresh=1` 绕过缓存与 LRCLIB 查询缓存，重新匹配并重新校准；只清缓存，不动用户本地文件与偏好。
+- 同一 `bvid` 的解析用锁合并并发请求，避免切歌/重试时重复打在线来源；锁表过大时清理已释放的锁。
+- `refresh=1` 绕过缓存与在线查询缓存，重新匹配并重新校准；只清缓存，不动用户本地文件与偏好。
+- 解析快照按 `bvid` 记录 B 站字幕类型与**三家在线来源各自的 matched**，供 `/sources`
+  在 5 分钟内复用；任一相关开关或登录态变化即失效。
 
 ## 偏移与自动校准
 
@@ -135,12 +246,12 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 
 ### 自动校准
 
-当最终来源是 LRCLIB、`synced=true`，且本视频有 B 站字幕（人工或 AI）时，用两侧歌词行
-对齐估计一个整首固定偏移：
+当最终来源是任一家在线来源（LRCLIB / 网易云 / QQ）、`synced=true`，且本视频有 B 站字幕
+（人工或 AI）时，用两侧歌词行对齐估计一个整首固定偏移：
 
 1. 行文本归一化：NFKC、小写，只保留字母 / 数字 / CJK；长度 < 3 的行跳过；两侧等距抽样
    （参考最多 120 行、候选最多 400 行）。
-2. 在 `-30 … +30s` 内按 `0.5s` 步长遍历：每条 LRCLIB 行按 `t + offset` 在字幕时间表中
+2. 在 `-30 … +30s` 内按 `0.5s` 步长遍历：每条候选歌词行按 `t + offset` 在字幕时间表中
    查找 `±1.5s` 窗口，取窗口内文本二元组相似度最高且 ≥ 0.55 的字幕行。
 3. 只保留匹配行数 ≥ `max(8, ceil(0.35 × 参考行数))` 且平均相似度 ≥ 0.60 的偏移；
    同分取平均时间误差更小者。
@@ -150,8 +261,8 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 
 触发与共存：
 
-- 人工字幕存在时阶梯不会走到 LRCLIB，因此校准主要使用 AI 字幕，也覆盖用户 pin LRCLIB 的情况。
-- AI 字幕与 LRCLIB 搜索并行预取；LRCLIB 未命中时这份字幕直接作为 AI 兜底，不重复下载。
+- 人工字幕存在时阶梯不会走到在线来源，因此校准主要使用 AI 字幕，也覆盖用户 pin 在线来源的情况。
+- AI 字幕与在线搜索并行预取；在线来源未命中时这份字幕直接作为 AI 兜底，不重复下载。
 - 校准只在 `offset_mode=auto` 时覆盖偏移并持久化；`manual` 模式只把候选值写进
   `meta.auto_offset` / `meta.auto_offset_confidence`，绝不覆盖用户手动设置。
 - 用户手动调偏（`POST /prefs` 带非零 `offset`、界面 ±0.5s）写入 `offset_mode=manual`；
@@ -175,8 +286,8 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
   "offset": 3.5,
   "lines": [{"t": 12.34, "text": "执念的鱼"}],
   "meta": {
-    "matched": {"id": 31664182, "track": "夜航星", "artist": "不才", "duration": 304},
-    "available": {"local": false, "bili": "ai", "lrclib": true},
+    "matched": {"source": "lrclib", "id": "31664182", "track": "夜航星", "artist": "不才", "duration": 304},
+    "available": {"local": false, "bili": "ai", "lrclib": true, "netease": false, "qq": false},
     "cached": false,
     "pin": null,
     "offset_source": "auto",
@@ -190,8 +301,10 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 `status` 只有 `ok` / `none`。`none` 时 `lines` 为空、`reason` 取
 `not_found` / `disabled` / `not_logged_in` / `timeout` / `error` 之一。
 `not_logged_in` 表示 B 站字幕开着但未登录且最终没有歌词（即使在线源开着但没匹配到）。
-`meta.pin` 是当前锁定的来源（`{source, id}` 或 `null`），`ok` / `none` 与缓存命中都会带，
-前端据此显示已锁定的来源。
+`meta.pin` 是当前锁定的来源（`{source, id, track?, artist?, duration?}` 或 `null`），
+`id` 统一为字符串；`ok` / `none` 与缓存命中都会带，前端据此显示已锁定的来源。
+`meta.available` 一般包含 `local` / `bili` / `lrclib` / `netease` / `qq`（本地导入等路径
+可能只返回与当前解析相关的键）；`bili` 的值为 `false` / `"manual"` / `"ai"`，其余为布尔值。
 `meta.offset_source` 为 `auto` / `manual` / `""`；`auto_offset` 与
 `auto_offset_confidence` 是本次校准结果（手动模式下也返回，便于排查）。
 
@@ -202,52 +315,71 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 | `local` | 本地歌词 |
 | `bili` | B 站字幕（人工） / B 站字幕（AI 转写） |
 | `lrclib` | LRCLIB |
+| `netease` | 网易云音乐 |
+| `qq` | QQ 音乐 |
 | `demo` | 演示歌词 |
+
+所有来源的候选 id 对外都是字符串：`/search` 的 `items[].id`、`meta.matched.id`、
+`meta.pin.id` / `pin_id` 一致。接口接受数字或字符串 id，内部统一转字符串，数字字符串
+仍兼容旧网页。
 
 | 方法 | 路径 | 请求 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/api/lyrics/{bvid}` | `?title=&upper=&duration=&refresh=0` | 解析并返回；永远 200（bvid 非法才 400） |
 | POST | `/api/lyrics/{bvid}` | `{"lrc": "..."}` | 导入本地 LRC，返回 local 结果；超过 256 KB 返回 400 |
 | DELETE | `/api/lyrics/{bvid}` | — | 删除本地 LRC 与缓存 |
-| POST | `/api/lyrics/{bvid}/prefs` | `{"offset": 0.5, "offset_mode": "manual", "pin_source": "bili", "pin_id": null}` | 四字段都可省略；传 `null` 表示清除。带非零 `offset` 即写 `manual`（`offset=0` 例外，视为恢复 `auto`）；`offset_mode:"auto"` 会把偏移归零并恢复自动校准。`lrclib` 必须带 `pin_id`；`bili` 可以只锁来源（内部人工优先、AI 兜底） |
+| POST | `/api/lyrics/{bvid}/prefs` | `{"offset": 0.5, "offset_mode": "manual", "pin_source": "netease", "pin_id": "1910486894"}` | 四字段都可省略；传 `null` 表示清除。带非零 `offset` 即写 `manual`（`offset=0` 例外，视为恢复 `auto`）；`offset_mode:"auto"` 会把偏移归零并恢复自动校准。`lrclib` / `netease` / `qq` 必须带 `pin_id`；`bili` 可以只锁来源（内部人工优先、AI 兜底） |
 | GET | `/api/lyrics/{bvid}/sources` | `?title=&upper=&duration=` | 换源菜单：各来源可用性与标签；5 分钟内复用最近解析快照 |
-| GET | `/api/lyrics/search` | `?q=关键词` | LRCLIB 搜索，最多 10 条 |
-| POST | `/api/lyrics/{bvid}/use` | `{"id": 31664182}` | 采用某条 LRCLIB 候选并锁定 |
+| GET | `/api/lyrics/search` | `?q=关键词` | 并行搜索 LRCLIB / 网易云 / QQ，每个来源最多 5 条、总计最多 15 条；按来源分组返回 |
+| POST | `/api/lyrics/{bvid}/use` | `{"source": "netease", "id": "1910486894", "track": "", "artist": "", "duration": 0}` | 采用某条候选并锁定；`source` 省略时默认 `lrclib`，兼容旧客户端。`track` / `artist` / `duration` 可选，用于补充 pin 元数据 |
 
-`/sources` 返回：
+`/sources` 返回（顺序固定为 local → bili → lrclib → netease → qq → demo）：
 
 ```json
 {"items": [
-  {"source": "local",  "available": true,  "label": "本地歌词"},
-  {"source": "bili",   "available": true,  "label": "B 站字幕（AI 转写）", "kind": "ai"},
-  {"source": "lrclib", "available": true,  "label": "LRCLIB",
-   "matched": {"id": 31664182, "track": "夜航星", "artist": "不才"}},
-  {"source": "demo",   "available": false, "label": "演示歌词"}
+  {"source": "local",   "available": true,  "label": "本地歌词"},
+  {"source": "bili",    "available": true,  "label": "B 站字幕（AI 转写）", "kind": "ai"},
+  {"source": "lrclib",  "available": true,  "label": "LRCLIB",
+   "matched": {"source": "lrclib", "id": "31664182", "track": "夜航星", "artist": "不才", "duration": 304}},
+  {"source": "netease", "available": true,  "label": "网易云音乐",
+   "matched": {"source": "netease", "id": "1910486894", "track": "夜航星", "artist": "不才", "duration": 304}},
+  {"source": "qq",      "available": false, "label": "QQ 音乐"},
+  {"source": "demo",    "available": false, "label": "演示歌词"}
 ]}
 ```
 
-`matched.id` 就是锁定 LRCLIB 时可以用的候选 id；pin `lrclib` 时传的
-`pin_id` / `/use` 的 `id` 来自 `sources.matched.id` 或 `/search` 返回的 `id`。
+`matched.id` 就是锁定该来源时可以用的候选 id；pin 在线来源时传的 `pin_id` /
+`/use` 的 `id` 来自 `sources.matched.id` 或 `/search` 返回的 `id`。可用性来自同一套
+搜索缓存，不额外拉取歌词正文。
 
 `/search` 返回：
 
 ```json
 {"items": [
-  {"id": 31664182, "track": "夜航星", "artist": "不才", "album": "", "duration": 304,
-   "instrumental": false, "synced": true}
+  {"source": "lrclib", "id": "31664182", "track": "夜航星", "artist": "不才",
+   "album": "", "duration": 304, "instrumental": false, "synced": true},
+  {"source": "netease", "id": "1910486894", "track": "夜航星", "artist": "不才",
+   "album": "", "duration": 304, "instrumental": false, "synced": false}
 ]}
 ```
 
+每个来源最多 5 条，总计最多 15 条；按来源分组（先 LRCLIB、再网易云、再 QQ），组内保持
+来源返回顺序。任一来源失败只少一组，不影响其他组。`source` 省略时 `/use` 默认
+`lrclib`；服务端会校验来源与 id 格式，拉取歌词后写入 pin 并返回统一结果体。
+
 ### 设置
 
-`settings.json` 新增两项，默认都为 `true`：
+`settings.json` 中与歌词相关的项：
 
-| 键 | 含义 |
-| --- | --- |
-| `lyrics_online` | 允许查询 LRCLIB |
-| `lyrics_bili` | 允许读取 B 站字幕 |
+| 键 | 默认 | 含义 |
+| --- | --- | --- |
+| `lyrics_online` | `true` | 在线歌词总开关（LRCLIB / 网易云 / QQ） |
+| `lyrics_bili` | `true` | 允许读取 B 站字幕 |
+| `lyrics_netease` | `true` | 允许查询网易云音乐 |
+| `lyrics_qq` | `true` | 允许查询 QQ 音乐 |
 
-关闭后对应来源直接跳过；本地 LRC 与演示歌词不受影响。
+关闭后对应来源直接跳过；关闭 `lyrics_online` 时三家在线来源全部跳过；本地 LRC 与演示
+歌词不受影响。
 
 ## 演示模式
 
@@ -281,7 +413,9 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 - 点击某行把播放位置跳到 `t + offset`。
 - 空状态按 `reason` 给不同文案与按钮：导入 LRC / 在线搜索 / 重试 / 去登录。
 - 工具栏：来源标签、匹配信息（歌名 · 歌手）、偏移控件、换源、搜索、导入。
-- 搜索面板：预填清洗后的「歌名 歌手」，列出 LRCLIB 候选，点「用这条」后锁定。
+- 搜索面板：预填清洗后的「歌名 歌手」，输入框提示「输入歌名或歌手后搜索（LRCLIB / 网易云 / QQ 音乐）」，
+  按来源分组列出候选并带来源徽标；点「用这条」时发送 `source + id` 并锁定。
+- 换源菜单列出「网易云音乐」「QQ 音乐」；有 `matched.id` 的项点击后走 `/use` 锁定，没有匹配的项置灰。
 - 切换封面/歌词只做 180ms 淡入淡出；系统要求减少动态效果时直接切换。
 - `Esc` 顺序：传输详情 → 覆盖式队列 → 歌词搜索面板 → 歌词视图 → 详情页。
 
@@ -313,14 +447,20 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 
 ## 隐私与安全
 
-- LRCLIB 只收到清洗后的歌名、歌手文本；**不发 Cookie、不发账号信息、不发 Referer**。
-  LRCLIB 请求使用独立 HTTP 客户端（网页版服务端与安卓各一个），绝不与 B 站客户端共用。
-- LRCLIB User-Agent：`BiliMuse/<VERSION> (https://github.com/Jackiechen259/bilimuse)`。
-- LRCLIB 超时 6 秒；429/5xx 直接降级并缓存「未命中」，不做重试轰炸。查询按歌并行最多 4 条，
-  全局并发上限 4、整轮预算 7 秒；结果只驻内存、不落盘，进程重启即失效。
+- 三家在线来源都只收到清洗后的歌名、歌手文本；**不发 bvid、不发用户 id / 账号信息、
+  不发 B 站 Cookie**。
+- 在线来源使用独立的 HTTP 客户端（网页版服务端与安卓各一个），绝不与 B 站客户端共用。
+- LRCLIB：不发 Cookie、不发 Referer；User-Agent 为
+  `BiliMuse/<VERSION> (https://github.com/Jackiechen259/bilimuse)`。
+- 网易云音乐：固定 `Referer: https://music.163.com/` 与 `Cookie: os=pc`（缺少后者会
+  返回密文），请求域名固定为 `music.163.com`，id 必须匹配 `^\d{1,20}$`。
+- QQ 音乐：固定 `Referer: https://y.qq.com/` 与 `Content-Type: application/json`，
+  请求域名固定为 `u.y.qq.com`，mid 必须匹配 `^[A-Za-z0-9]{5,32}$`；歌词 base64 解码。
+- 三家超时均为 6 秒；429/5xx 直接降级并缓存「未命中」，不做重试轰炸。响应体上限 4 MB。
+  搜索元数据只驻内存（1 小时 / 空结果 10 分钟，最多 128 条），进程重启即失效。
 - B 站字幕 URL 必须过白名单，防止接口被篡改后把服务端当代理；校验后按解析出的
   scheme/host/path 重建 URL，拒绝 userinfo 与非 ASCII / 带反斜杠的 host。
-- 字幕下载不跟随重定向（任何 3xx 直接拒绝），响应体上限 4 MB；LRCLIB 响应同样限 4 MB。
+- 字幕下载不跟随重定向（任何 3xx 直接拒绝），响应体上限 4 MB；在线来源响应同样限 4 MB。
 - 日志里不打印 Cookie、不打印歌词全文。
 
 ## 非目标
@@ -337,42 +477,64 @@ TV 布局、改动 BTR 与音轨选择。
   `「残酷な天使のテーゼ」高橋洋子`、`孤勇者 feat. 陈奕迅`、`歌手 - 歌名` 反向候选。
 - 打分：完全匹配、包含匹配、instrumental / 伴奏标题排除、无歌词记录跳过、歌手冲突门控、
   45s 时长硬过滤边界、同步歌词 tie-break、时长差惩罚、阈值边界、`A feat. B` 歌手拆分。
-- 查询：计划顺序 / 去重 / 上限、并行聚合与部分失败、预算取消、全局择优、无歌词次选、
-  查询缓存 TTL 与在途合并、换源快照零额外请求。
+- 网易云：搜索结果解析、毫秒转秒、多歌手 `/` 拼接、专辑与时长；密文响应 / `nolyric` /
+  `uncollected` / 空歌词 → 未命中；歌词 LRC 交给现有解析器。
+- QQ：musicu 搜索解析、`interval` 秒、多歌手拼接；base64 歌词解码；空歌词 / `retcode != 0`
+  → 未命中；单关键词空结果后其他关键词仍能命中。
+- 跨来源：三家合并后按总分排序、同分时 LRCLIB > 网易云 > QQ；前 5 条歌词拉取与次选回退；
+  人工字幕存在时零在线请求；单个来源超时只降级该来源；全部超时 → `reason=timeout`。
+- 查询：LRCLIB 计划顺序 / 去重 / 上限、网易云 / QQ 关键词去重与最多 3 条、并行聚合与
+  部分失败、预算取消、全局择优、无歌词次选、搜索缓存按 `(source, 参数)` 分键、TTL 与
+  在途合并、换源快照零额外请求。
+- id：`/search`、`meta.matched`、`pin` 全部为字符串；数字 id 输入兼容；非法来源 id
+  （网易云非数字 / QQ 非法 mid）拒绝；`/use` 缺省 source 默认 `lrclib`。
 - 校准：合成数据 +3.5s / −7.0s / +29.5s / 0s、噪声行、双峰拒绝、少于 8 行拒绝、
   自动应用与手动优先、`offset_mode` 迁移、缓存命中保持偏移、`refresh` 重新校准。
-- 阶梯：本地优先、pin 生效、关闭 `lyrics_online` 后不请求 LRCLIB、关闭 `lyrics_bili` 后不请求字幕；未登录且没有歌词时 `reason=not_logged_in`。
-- 缓存：命中不请求、`refresh` 强制刷新、未命中缓存 6 小时、`disabled` / `not_logged_in` 不缓存、pin 存在时不被缓存短路。
+- 阶梯：本地优先、pin 生效（含在线来源 pin）、关闭 `lyrics_online` 后不请求任何在线来源、
+  关闭 `lyrics_bili` 后不请求字幕、关闭 `lyrics_netease` / `lyrics_qq` 分别跳过对应来源；
+  未登录且没有歌词时 `reason=not_logged_in`。
+- 缓存：v3 写入、v2（及更早）直接丢弃、命中不请求、`refresh` 强制刷新、未命中缓存 6 小时、
+  `disabled` / `not_logged_in` 不缓存、来源开关关闭时旧缓存不生效、pin 存在时不被缓存短路。
+- 快照：`/sources` 复用 5 分钟快照并保留三家各自的 `online_matched`；任一开关或登录态
+  变化后快照失效。
 - 演示模式：零网络。
-- 安全：LRCLIB 请求头里没有 `Cookie`；非法 bvid 400；字幕 URL 白名单拒绝外域 / userinfo / 反斜杠与非 ASCII host、拒绝 3xx，响应体超 4 MB 拒绝（LRCLIB 同样 4 MB）。
-- 接口：7 个端点的正常与错误路径、导入超限、删除、偏移 clamp、`offset_mode` 往返、设置往返。
+- 安全：LRCLIB 请求头里没有 `Cookie`；网易云 / QQ 请求头里没有 B 站 Cookie，且只出现
+  清洗后的关键词；非法 bvid 400；字幕 URL 白名单拒绝外域 / userinfo / 反斜杠与非 ASCII
+  host、拒绝 3xx，响应体超 4 MB 拒绝（三家在线来源同样 4 MB）。
+- 接口：7 个端点的正常与错误路径、`/search` 按来源分组与每来源 5 条上限、部分来源失败、
+  `/use` 错误 source、`/sources` 六个来源项与 matched、导入超限、删除、偏移 clamp、
+  `offset_mode` 往返、`lyrics_netease` / `lyrics_qq` 设置往返。
 
 ## 已实现文件索引
 
 服务端：
 
-- `bilimuse/lyrics.py`：`LyricsService`（`resolve` / `sources` / `search` / `use_lrclib` /
+- `bilimuse/lyrics.py`：`LyricsService`（`resolve` / `sources` / `search` / `use_source` /
   `import_lrc` / `delete` / `update_prefs`）、`parse_lrc_text` / `parse_lrc_bytes` /
   `parse_lrc_file`、`clean_title`、`title_candidates`、`query_plan`、`score_record` /
   `rank_matches` / `pick_match`、`subtitle_lines`、`demo_lines`、`is_valid_bvid` / `clamp_offset`；
+- `bilimuse/lyrics_providers.py`：`ProviderTrack`、`NeteaseProvider` / `QQMusicProvider`
+  （`search` / `lyric`）、`search_keywords`、`valid_source_id`、id 校验与响应体上限；
 - `bilimuse/lyrics_offset.py`：`estimate_offset`（自动偏移校准纯函数）；
 - `bilimuse/api.py`：`BiliClient.subtitle_tracks` / `subtitle_body`，以及模块级
   `subtitle_url`（字幕 URL 白名单）；
 - `bilimuse/server.py`：7 个 `/api/lyrics` 路由（`GET` / `POST` / `DELETE /api/lyrics/{bvid}`、
   `GET /sources`、`POST /prefs`、`GET /search`、`POST /use`）与 `SettingsPatch` 的
-  `lyrics_online` / `lyrics_bili` 两项。
+  `lyrics_online` / `lyrics_bili` / `lyrics_netease` / `lyrics_qq` 四项。
 
 网页 / 桌面：
 
 - `bilimuse/web/index.html`：`#np-lyrics` 整页歌词、走带入口 `#np-lyrics-btn`、设置里的
-  `lyrics-online` / `lyrics-bili` 开关；
+  `lyrics-online` / `lyrics-bili` / `lyrics-netease` / `lyrics-qq` 开关；
 - `bilimuse/web/app.js`：`lyrics*` 函数（`lyricsToggle` / `lyricsLoadCurrent` /
   `lyricsApplyResult` / `lyricsBuildLines` / `lyricsUpdateActive` / `lyricsCenterActive` /
   `lyricsSeekTo` / `lyricsNudgeOffset` / `lyricsReadFile` / `lyricsOpenSearch` /
-  `lyricsToggleSources` 等）与 `state.lyrics*` 字段；
-- `bilimuse/web/style.css`：歌词区布局、活动行（粉色下划线）、上下细线、空态与响应式规则（`np-lyrics*`）。
+  `lyricsToggleSources` 等）、来源徽标表与 `state.lyrics*` 字段；
+- `bilimuse/web/style.css`：歌词区布局、活动行（粉色下划线）、来源徽标、上下细线、空态与响应式规则（`np-lyrics*`）。
 
 安卓：
+
+> 网易云 / QQ 两个来源由独立的安卓计划实现，行为、常量与文案以本文为准。
 
 - `data/LyricsModels.kt`：`LyricsLine` / `LyricsResult` / `LyricsMeta` / `LyricsMatched` /
   `LyricsAvailable` / `LyricsCandidate` / `LyricsSourceOption` / `LyricsPrefs`；
@@ -387,6 +549,7 @@ TV 布局、改动 BTR 与音轨选择。
 
 测试：
 
-- `tests/test_lyrics.py`、`tests/test_lyrics_api.py`、`tests/test_lyrics_offset.py`；
+- `tests/test_lyrics.py`、`tests/test_lyrics_api.py`、`tests/test_lyrics_offset.py`、
+  `tests/test_lyrics_providers.py`（网易云 / QQ 客户端与跨来源编排）；
 - `android/app/src/test/kotlin/com/bilimuse/app/data/LyricsLrcTest.kt`、
   `LyricsMatchTest.kt`、`LyricsOffsetTest.kt`、`LyricsRepositoryTest.kt`。
