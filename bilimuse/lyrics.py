@@ -26,6 +26,15 @@ import httpx
 from . import config
 from .api import BiliClient
 from .lyrics_offset import estimate_offset
+from .lyrics_providers import (
+    PROVIDER_SOURCES,
+    LyricsProvider,
+    NeteaseProvider,
+    ProviderTrack,
+    QQMusicProvider,
+    search_keywords,
+    valid_source_id,
+)
 
 # ---------------------------------------------------------------- 常量
 
@@ -44,7 +53,7 @@ MIN_AI_LINES = 4
 # 远端响应体积上限（LRCLIB / B 站字幕）：4 MB，防止异常响应占满内存
 MAX_REMOTE_BYTES = 4 * 1024 * 1024
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 CACHE_TTL = 30 * 24 * 3600  # 命中缓存 30 天
 MISS_TTL = 6 * 3600  # 未命中缓存 6 小时
 
@@ -71,7 +80,16 @@ _INSTRUMENTAL_TITLE_RE = re.compile(
 OFFSET_MIN = -30.0
 OFFSET_MAX = 30.0
 
-PIN_SOURCES = ("local", "bili", "lrclib", "demo")
+PIN_SOURCES = ("local", "bili", "lrclib", "netease", "qq", "demo")
+
+PROVIDER_SOURCE_LABELS = {"netease": "网易云音乐", "qq": "QQ 音乐"}
+SOURCE_PRIORITY = {"lrclib": 0, "netease": 1, "qq": 2}
+ONLINE_SEARCH_BUDGET = 7.0
+SEARCH_PANEL_BUDGET = 6.0
+LYRIC_FETCH_BUDGET = 3.0
+LYRIC_FETCH_TOP = 5
+MAX_SEARCH_RESULTS_PER_SOURCE = 5
+MAX_SEARCH_RESULTS_TOTAL = 15
 
 LRCLIB_SOURCE_LABELS = {
     "local": "本地歌词",
@@ -185,6 +203,8 @@ def clamp_offset(value: Any) -> float:
 def source_label(source: str, kind: str = "") -> str:
     if source == "bili":
         return "B 站字幕（人工）" if kind == "manual" else "B 站字幕（AI 转写）"
+    if source in PROVIDER_SOURCE_LABELS:
+        return PROVIDER_SOURCE_LABELS[source]
     return LRCLIB_SOURCE_LABELS.get(source, "")
 
 
@@ -195,8 +215,19 @@ def _as_float(value: Any) -> float:
         return 0.0
 
 
+def _id_sort_key(value: Any) -> tuple[int, Any]:
+    text = str(value or "")
+    return (0, int(text)) if text.isdigit() else (1, text)
+
+
 def _empty_available() -> dict[str, Any]:
-    return {"local": False, "bili": False, "lrclib": False}
+    return {
+        "local": False,
+        "bili": False,
+        "lrclib": False,
+        "netease": False,
+        "qq": False,
+    }
 
 
 def none_result(
@@ -619,6 +650,8 @@ def rank_matches(
     candidates: list[tuple[str, str]],
     upper: Any = "",
     video_duration: Any = 0,
+    *,
+    require_lyrics: bool = True,
 ) -> list[tuple[dict[str, Any], float]]:
     """过滤并排序 LRCLIB 记录；第一条就是 pick_match 以前返回的最佳记录。
 
@@ -631,7 +664,7 @@ def rank_matches(
         if not isinstance(record, dict) or _is_instrumental(record):
             continue
         lines, synced = _record_lines(record)
-        if not lines:
+        if require_lyrics and not lines:
             continue
         record_duration = _as_float(record.get("duration"))
         if video > 0 and record_duration > 0 and abs(record_duration - video) > MAX_DURATION_DIFF:
@@ -655,7 +688,7 @@ def rank_matches(
                 best,
                 bool(synced),
                 _duration_diff(record.get("duration"), video),
-                _as_float(record.get("id")),
+                _id_sort_key(record.get("id")),
             )
         )
     ranked.sort(key=lambda item: (-item[1], not item[2], item[3], item[4]))
@@ -812,7 +845,8 @@ def _record_lines(record: dict[str, Any]) -> tuple[list[LyricLine], bool]:
 
 def _matched(record: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": int(_as_float(record.get("id"))),
+        "source": str(record.get("source") or "lrclib"),
+        "id": str(record.get("id") or ""),
         "track": str(record.get("trackName") or ""),
         "artist": str(record.get("artistName") or ""),
         "duration": int(_as_float(record.get("duration"))),
@@ -834,6 +868,7 @@ class LyricsService:
         bili: BiliClient | None = None,
         http: httpx.AsyncClient | None = None,
         *,
+        providers: dict[str, LyricsProvider] | None = None,
         lyrics_dir: str | Path | None = None,
         cache_dir: str | Path | None = None,
     ) -> None:
@@ -844,10 +879,10 @@ class LyricsService:
         self._locks: dict[str, asyncio.Lock] = {}
         # 查询结果只驻内存：key 是已经发给 LRCLIB 的清洗后查询参数，不落盘
         self._search_cache: OrderedDict[
-            tuple[tuple[str, str], ...], tuple[float, list[dict[str, Any]]]
+            tuple[Any, ...], tuple[float, list[dict[str, Any]]]
         ] = OrderedDict()
         self._search_inflight: dict[
-            tuple[tuple[str, str], ...], asyncio.Task[list[dict[str, Any]]]
+            tuple[Any, ...], asyncio.Task[list[dict[str, Any]]]
         ] = {}
         self._lrclib_sem = asyncio.Semaphore(LRCLIB_CONCURRENCY)
         # B 站轨道探测短缓存：bvid -> (expires, tracks, page_duration)
@@ -856,6 +891,16 @@ class LyricsService:
         ] = OrderedDict()
         # 换源快照：bvid -> (expires, snapshot)
         self._snapshots: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        if providers is None:
+            providers = (
+                {
+                    "netease": NeteaseProvider(http),
+                    "qq": QQMusicProvider(http),
+                }
+                if http is not None
+                else {}
+            )
+        self.providers = dict(providers)
         self._now = time.monotonic
 
     # ------------------------------------------------------------ 路径
@@ -1264,8 +1309,32 @@ class LyricsService:
     async def _search_cached(
         self, params: dict[str, str], *, refresh: bool = False
     ) -> list[dict[str, Any]]:
-        """带内存缓存与在途合并的单条 LRCLIB 搜索。"""
-        key = tuple(sorted(params.items()))
+        key = ("lrclib",) + tuple(sorted(params.items()))
+
+        async def fetch() -> list[dict[str, Any]]:
+            async with self._lrclib_sem:
+                return await self._fetch_search(params)
+
+        return await self._cached_search(key, fetch, refresh=refresh)
+
+    async def _provider_records_cached(
+        self, provider: LyricsProvider, keyword: str, *, refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        key = (provider.source, "keyword", keyword)
+
+        async def fetch() -> list[dict[str, Any]]:
+            hits = await provider.search(keyword)
+            return [hit.record() for hit in hits]
+
+        return await self._cached_search(key, fetch, refresh=refresh)
+
+    async def _cached_search(
+        self,
+        key: tuple[Any, ...],
+        fetch: Any,
+        *,
+        refresh: bool = False,
+    ) -> list[dict[str, Any]]:
         now = self._now()
         if not refresh:
             entry = self._search_cache.get(key)
@@ -1278,11 +1347,7 @@ class LyricsService:
 
         task = self._search_inflight.get(key)
         if task is None:
-            async def run() -> list[dict[str, Any]]:
-                async with self._lrclib_sem:
-                    return await self._fetch_search(params)
-
-            task = asyncio.create_task(run())
+            task = asyncio.create_task(fetch())
             self._search_inflight[key] = task
 
             def _done(finished: asyncio.Task[list[dict[str, Any]]]) -> None:
@@ -1291,7 +1356,6 @@ class LyricsService:
 
             task.add_done_callback(_done)
 
-        # shield：单个调用方被取消（切歌 / 关视图）时，不连带取消其他视频共享的查询
         records = await asyncio.shield(task)
         ttl = SEARCH_TTL if records else SEARCH_MISS_TTL
         self._search_cache[key] = (self._now() + ttl, list(records or []))
@@ -1355,20 +1419,212 @@ class LyricsService:
                 raise LyricsError("LRCLIB 不可用")
         return ranked
 
-    def _lrclib_result(
+    def _provider_enabled(self, source: str) -> bool:
+        if source == "netease":
+            return bool(config.settings.lyrics_netease)
+        if source == "qq":
+            return bool(config.settings.lyrics_qq)
+        return False
+
+    def _enabled_providers(self) -> dict[str, LyricsProvider]:
+        return {
+            source: provider
+            for source, provider in self.providers.items()
+            if self._provider_enabled(source)
+        }
+
+    def _online_sort_key(self, video_duration: float):
+        def key(item: tuple[dict[str, Any], float]):
+            record, score = item
+            _lines, synced = _record_lines(record)
+            return (
+                -score,
+                not synced,
+                _duration_diff(record.get("duration"), video_duration),
+                SOURCE_PRIORITY.get(str(record.get("source") or ""), 9),
+                _id_sort_key(record.get("id")),
+            )
+
+        return key
+
+    async def _search_all_online(
+        self,
+        candidates: list[tuple[str, str]],
+        cleaned_title: str,
+        upper: str,
+        video_duration: float,
+        *,
+        refresh: bool = False,
+    ) -> tuple[list[tuple[dict[str, Any], float]], bool, bool]:
+        if not candidates or not config.settings.lyrics_online:
+            return [], False, False
+
+        saw_timeout = False
+        saw_error = False
+        lrclib_task: asyncio.Task[Any] | None = None
+        plan = query_plan(candidates, cleaned_title)
+        if plan:
+            lrclib_task = asyncio.create_task(
+                self._search_lrclib(
+                    candidates, cleaned_title, upper, video_duration, refresh=refresh
+                )
+            )
+
+        provider_tasks: list[
+            tuple[str, asyncio.Task[list[dict[str, Any]]]]
+        ] = []
+        for source, provider in self._enabled_providers().items():
+            for keyword in search_keywords(candidates, cleaned_title):
+                provider_tasks.append(
+                    (
+                        source,
+                        asyncio.create_task(
+                            self._provider_records_cached(
+                                provider, keyword, refresh=refresh
+                            )
+                        ),
+                    )
+                )
+
+        all_tasks = ([lrclib_task] if lrclib_task is not None else []) + [
+            task for _source, task in provider_tasks
+        ]
+        done: set[asyncio.Task[Any]] = set()
+        pending: set[asyncio.Task[Any]] = set()
+        if all_tasks:
+            done, pending = await asyncio.wait(
+                all_tasks, timeout=ONLINE_SEARCH_BUDGET
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+        ranked: list[tuple[dict[str, Any], float]] = []
+        if lrclib_task is not None:
+            if lrclib_task in done:
+                try:
+                    for record, score in lrclib_task.result():
+                        ranked.append(
+                            (
+                                {
+                                    **record,
+                                    "source": "lrclib",
+                                    "id": str(record.get("id")),
+                                },
+                                score,
+                            )
+                        )
+                except httpx.TimeoutException:
+                    saw_timeout = True
+                except Exception:
+                    saw_error = True
+            else:
+                saw_timeout = True
+
+        provider_records: dict[tuple[str, str], dict[str, Any]] = {}
+        for source, task in provider_tasks:
+            if task not in done:
+                saw_timeout = True
+                continue
+            try:
+                for record in task.result():
+                    provider_records[
+                        (str(record.get("source") or source), str(record.get("id")))
+                    ] = record
+            except httpx.TimeoutException:
+                saw_timeout = True
+            except Exception:
+                saw_error = True
+
+        if provider_records:
+            ranked.extend(
+                rank_matches(
+                    provider_records.values(),
+                    candidates,
+                    upper,
+                    video_duration,
+                    require_lyrics=False,
+                )
+            )
+
+        ranked.sort(key=self._online_sort_key(video_duration))
+        return ranked, saw_timeout, saw_error
+
+    async def _fill_provider_lyrics(self, records: list[dict[str, Any]]) -> None:
+        async def fill(record: dict[str, Any]) -> None:
+            lines, _synced = _record_lines(record)
+            if lines:
+                return
+            source = str(record.get("source") or "")
+            provider = self.providers.get(source)
+            if provider is None:
+                return
+            track = ProviderTrack(
+                source=source,
+                id=str(record.get("id") or ""),
+                track=str(record.get("trackName") or ""),
+                artist=str(record.get("artistName") or ""),
+                album=str(record.get("albumName") or ""),
+                duration=_as_float(record.get("duration")),
+            )
+            try:
+                text = await provider.lyric(track)
+            except Exception:
+                return
+            if text:
+                record["syncedLyrics"] = text
+
+        tasks = [asyncio.create_task(fill(record)) for record in records]
+        if not tasks:
+            return
+        done, pending = await asyncio.wait(tasks, timeout=LYRIC_FETCH_BUDGET)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _online_ranked(
+        self,
+        candidates: list[tuple[str, str]],
+        cleaned_title: str,
+        upper: str,
+        video_duration: float,
+        *,
+        refresh: bool = False,
+    ) -> tuple[list[tuple[dict[str, Any], float]], bool, bool]:
+        ranked, saw_timeout, saw_error = await self._search_all_online(
+            candidates,
+            cleaned_title,
+            upper,
+            video_duration,
+            refresh=refresh,
+        )
+        top = ranked[:LYRIC_FETCH_TOP]
+        await self._fill_provider_lyrics([record for record, _score in top])
+        return top, saw_timeout, saw_error
+
+    def _record_result(
         self, record: dict[str, Any], available: dict[str, Any]
     ) -> dict[str, Any] | None:
         lines, synced = _record_lines(record)
         if not lines:
             return None
+        source = str(record.get("source") or "lrclib")
         return _ok_result(
-            "lrclib",
+            source,
             "",
             lines,
             synced,
             matched=_matched(record),
-            available={**available, "lrclib": True},
+            available={**available, source: True},
         )
+
+    def _lrclib_result(
+        self, record: dict[str, Any], available: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """兼容旧调用方：LRCLIB 记录直接走统一构造。"""
+        return self._record_result({**record, "source": "lrclib"}, available)
 
     # ------------------------------------------------------------ 解析
 
@@ -1690,7 +1946,7 @@ class LyricsService:
             if online and ai_entry is not None and ai_task is None:
                 ai_task = asyncio.create_task(self._download_subtitle(ai_entry))
 
-        # 3) LRCLIB
+        # 3) 在线并行择优：LRCLIB / 网易云 / QQ
         if online:
             candidates = title_candidates(title, upper)
             if candidates:
@@ -1698,7 +1954,7 @@ class LyricsService:
                 if effective_duration <= 0:
                     effective_duration = self._page_duration(bvid)
                 try:
-                    ranked = await self._search_lrclib(
+                    ranked, online_timeout, online_error = await self._online_ranked(
                         candidates,
                         clean_title(title),
                         upper,
@@ -1711,27 +1967,30 @@ class LyricsService:
                 except Exception:
                     saw_error = True
                     ranked = []
-                # 最佳记录若解析不出歌词，继续尝试次选，而不是直接掉到 AI 字幕
-                for record, _score in ranked[:3]:
-                    result = self._lrclib_result(record, available)
-                    if result is not None:
-                        subtitle: list[LyricLine] | None = None
-                        if ai_task is not None:
-                            try:
-                                downloaded = await ai_task
-                            except httpx.TimeoutException:
-                                saw_timeout = True
-                                downloaded = None
-                            except Exception:
-                                saw_error = True
-                                downloaded = None
-                            if downloaded is not None:
-                                subtitle = downloaded[0]
-                        if result.get("synced"):
-                            result = self._calibrate(
-                                bvid, result, prefs, record, subtitle
-                            )
-                        return result
+                else:
+                    saw_timeout = saw_timeout or online_timeout
+                    saw_error = saw_error or online_error
+                for record, _score in ranked:
+                    result = self._record_result(record, available)
+                    if result is None:
+                        continue
+                    subtitle: list[LyricLine] | None = None
+                    if ai_task is not None:
+                        try:
+                            downloaded = await ai_task
+                        except httpx.TimeoutException:
+                            saw_timeout = True
+                            downloaded = None
+                        except Exception:
+                            saw_error = True
+                            downloaded = None
+                        if downloaded is not None:
+                            subtitle = downloaded[0]
+                    if result.get("synced"):
+                        result = self._calibrate(
+                            bvid, result, prefs, record, subtitle
+                        )
+                    return result
 
         # 4) B 站 AI 字幕兜底
         if ai_entry is not None:

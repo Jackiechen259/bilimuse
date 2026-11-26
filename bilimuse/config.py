@@ -110,6 +110,8 @@ class Settings:
     # 歌词来源：关闭后直接跳过对应来源，本地 LRC 与演示歌词不受影响
     lyrics_online: bool = field(default_factory=lambda: _env_bool("BILIMUSE_LYRICS_ONLINE", True))
     lyrics_bili: bool = field(default_factory=lambda: _env_bool("BILIMUSE_LYRICS_BILI", True))
+    lyrics_netease: bool = field(default_factory=lambda: _env_bool("BILIMUSE_LYRICS_NETEASE", True))
+    lyrics_qq: bool = field(default_factory=lambda: _env_bool("BILIMUSE_LYRICS_QQ", True))
 
     # 收藏夹显示：存被隐藏的收藏夹 ID，新收藏夹默认可见
     hidden_folders: list[int] = field(default_factory=list)
@@ -142,6 +144,8 @@ class Settings:
             "autoplay_next": self.autoplay_next,
             "lyrics_online": self.lyrics_online,
             "lyrics_bili": self.lyrics_bili,
+            "lyrics_netease": self.lyrics_netease,
+            "lyrics_qq": self.lyrics_qq,
             "hidden_folders": list(self.hidden_folders),
             "theme": self.theme,
         }
@@ -175,6 +179,10 @@ class Settings:
             self.lyrics_online = raw["lyrics_online"]
         if isinstance(raw.get("lyrics_bili"), bool):
             self.lyrics_bili = raw["lyrics_bili"]
+        if isinstance(raw.get("lyrics_netease"), bool):
+            self.lyrics_netease = raw["lyrics_netease"]
+        if isinstance(raw.get("lyrics_qq"), bool):
+            self.lyrics_qq = raw["lyrics_qq"]
         if isinstance(raw.get("theme"), str) and raw["theme"] in THEMES:
             self.theme = raw["theme"]
         if isinstance(raw.get("hidden_folders"), list):

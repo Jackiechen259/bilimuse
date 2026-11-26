@@ -672,7 +672,8 @@ async def test_ladder_skips_lrclib_record_without_lyrics(service, monkeypatch):
     result = await service.resolve(BV, title="夜航星 - 不才", duration=304)
     assert result["status"] == "ok"
     assert result["source"] == "lrclib"
-    assert result["meta"]["matched"]["id"] == 2
+    assert result["meta"]["matched"]["id"] == "2"
+    assert result["meta"]["matched"]["source"] == "lrclib"
 
 
 async def test_lrclib_search_results_are_cached_across_bvids(service, monkeypatch):
@@ -790,7 +791,8 @@ async def test_lrclib_uses_bili_page_duration_when_missing(service, monkeypatch)
     service._search_cache.clear()  # 换掉假数据后绕过上一次的查询缓存
     result = await service.resolve("BV1xx411c7mE", title="夜航星 - 不才")
     assert result["status"] == "ok"
-    assert result["meta"]["matched"]["id"] == 2
+    assert result["meta"]["matched"]["id"] == "2"
+    assert result["meta"]["matched"]["source"] == "lrclib"
 
 
 # ---------------------------------------------------------------- 自动偏移校准
@@ -1024,7 +1026,11 @@ async def test_pin_lrclib_is_used_without_search(service, monkeypatch):
     result = await service.resolve(BV, duration=304)
     assert result["status"] == "ok"
     assert result["source"] == "lrclib"
-    assert result["meta"]["matched"]["id"] == 31664182
+    assert result["meta"]["matched"]["id"] == "31664182"
+    assert result["meta"]["matched"]["source"] == "lrclib"
+    assert result["meta"]["available"]["lrclib"] is True
+    assert result["meta"]["available"]["netease"] is False
+    assert result["meta"]["available"]["qq"] is False
 
 
 async def test_pin_bili_uses_the_pinned_subtitle(service, monkeypatch):
@@ -1261,7 +1267,7 @@ async def test_lrclib_requests_carry_no_cookie(monkeypatch):
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(config.settings, "lyrics_bili", False)
     monkeypatch.setattr(config.settings, "lyrics_online", True)
-    service = lyrics.LyricsService(bili=bili, http=http)
+    service = lyrics.LyricsService(bili=bili, http=http, providers={})
     try:
         result = await service.resolve(BV, title="夜航星 - 不才", duration=304)
     finally:

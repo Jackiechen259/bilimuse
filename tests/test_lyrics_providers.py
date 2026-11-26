@@ -11,6 +11,23 @@ import pytest
 from bilimuse import lyrics_providers as providers
 
 
+class FakeBiliWithManual:
+    class _Session:
+        logged_in = True
+
+    def __init__(self):
+        self.session = self._Session()
+
+    async def page_info(self, bvid):
+        return {"cid": 42, "duration": 304}
+
+    async def subtitle_tracks(self, bvid, cid):
+        return [{"id": 11, "lan": "zh-CN", "label": "人工", "url": "https://x.test/a.json"}]
+
+    async def subtitle_body(self, url):
+        return {"body": [{"from": 1.0, "to": 2.0, "content": "夜航星"}]}
+
+
 def make_client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=2.0)
 
@@ -160,3 +177,98 @@ def test_valid_source_id():
     assert providers.valid_source_id("qq", "001HGu5r2X2t6f")
     assert not providers.valid_source_id("qq", "../../etc")
     assert not providers.valid_source_id("netease", "abc")
+
+
+from bilimuse import config, lyrics
+
+
+class FakeProvider:
+    def __init__(self, source, tracks=(), lyric_text=None):
+        self.source = source
+        self.tracks = list(tracks)
+        self.lyric_text = lyric_text
+        self.searches: list[str] = []
+        self.lyric_ids: list[str] = []
+
+    async def search(self, keyword: str):
+        self.searches.append(keyword)
+        return list(self.tracks)
+
+    async def lyric(self, track):
+        self.lyric_ids.append(track.id)
+        return self.lyric_text
+
+
+def provider_track(source, track_id, track, artist, duration, lyrics=None):
+    return providers.ProviderTrack(
+        source=source,
+        id=track_id,
+        track=track,
+        artist=artist,
+        duration=duration,
+        synced_lyrics=lyrics or "",
+    )
+
+
+def online_service(tmp_path, monkeypatch, **fake_providers):
+    monkeypatch.setattr(config.settings, "lyrics_online", True)
+    monkeypatch.setattr(config.settings, "lyrics_bili", False)
+    monkeypatch.setattr(config.settings, "lyrics_netease", True)
+    monkeypatch.setattr(config.settings, "lyrics_qq", True)
+    return lyrics.LyricsService(
+        bili=None,
+        http=None,
+        lyrics_dir=tmp_path / "lyrics",
+        cache_dir=tmp_path / "cache",
+        providers=fake_providers,
+    )
+
+
+async def test_online_merge_prefers_higher_score_across_sources(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "别人", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "ok"
+    assert result["source"] == "netease"
+    assert result["source_label"] == "网易云音乐"
+    assert result["meta"]["matched"]["id"] == "1"
+    assert result["meta"]["matched"]["source"] == "netease"
+    assert result["meta"]["available"]["netease"] is True
+    assert netease.lyric_ids == ["1"]
+
+
+async def test_online_skips_all_providers_when_manual_subtitle_exists(tmp_path, monkeypatch):
+    netease = FakeProvider("netease", [provider_track("netease", "1", "夜航星", "不才", 304)])
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+    service.bili = FakeBiliWithManual()
+    monkeypatch.setattr(config.settings, "lyrics_bili", True)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["source"] == "bili"
+    assert netease.searches == []
+
+
+async def test_online_source_priority_breaks_exact_ties(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["source"] == "netease"

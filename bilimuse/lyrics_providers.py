@@ -1,7 +1,9 @@
 """网易云音乐与 QQ 音乐歌词来源。
 
-两者都是非官方网页接口，只作为 best-effort 来源：网络、结构或接口变化都抛
-ProviderError，由 LyricsService 降级成该来源不可用。
+两者都是非官方网页接口，只作为 best-effort 来源：结构或接口变化、响应无法
+解析等本地可判定的失败抛 ProviderError；网络传输错误与非 404 的 HTTP 状态
+错误保持 httpx 异常原样向上传递。LyricsService 会分别归类，最终都降级成该
+来源不可用。
 """
 
 from __future__ import annotations

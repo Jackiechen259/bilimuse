@@ -85,6 +85,10 @@ def api(monkeypatch, tmp_path):
     server.state.demo_mode = False
     monkeypatch.setattr(config.settings, "lyrics_online", True)
     monkeypatch.setattr(config.settings, "lyrics_bili", True)
+    # 这些接口测试只验证 LRCLIB / B 站编排；网易云与 QQ 的在线来源在
+    # test_lyrics_providers.py 里用假 provider 覆盖，这里保持离线。
+    monkeypatch.setattr(config.settings, "lyrics_netease", False)
+    monkeypatch.setattr(config.settings, "lyrics_qq", False)
     with TestClient(server.app) as client:
         service = server.state.lyrics
         assert service is not None
@@ -159,7 +163,8 @@ def test_get_lyrics_uses_lrclib(api, monkeypatch):
     assert data["offset"] == 0.0
     assert data["lines"][0] == {"t": 1.0, "text": "夜航星"}
     assert data["meta"]["matched"] == {
-        "id": 31664182,
+        "source": "lrclib",
+        "id": "31664182",
         "track": "夜航星",
         "artist": "不才",
         "duration": 304,
@@ -503,7 +508,7 @@ def test_use_lrclib_candidate(api, monkeypatch):
     data = resp.json()
     assert data["status"] == "ok"
     assert data["source"] == "lrclib"
-    assert data["meta"]["matched"]["id"] == 777
+    assert data["meta"]["matched"]["id"] == "777"
 
     # 采用后应被 pin 住，后续解析不再搜索
     data = api.client.get(f"/api/lyrics/{BV}").json()
