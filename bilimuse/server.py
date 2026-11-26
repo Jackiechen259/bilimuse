@@ -732,11 +732,15 @@ class LyricsPrefsPatch(BaseModel):
     offset: float | None = None
     offset_mode: str | None = None
     pin_source: str | None = None
-    pin_id: int | None = None
+    pin_id: str | int | None = None
 
 
 class LyricsUse(BaseModel):
-    id: int
+    source: str = "lrclib"
+    id: str | int
+    track: str = ""
+    artist: str = ""
+    duration: int = 0
 
 
 def _lyrics_bvid(bvid: str) -> str:
@@ -748,7 +752,7 @@ def _lyrics_bvid(bvid: str) -> str:
 
 @app.get("/api/lyrics/search")
 async def api_lyrics_search(q: str = "") -> dict[str, Any]:
-    """LRCLIB 搜索（换源 / 手改匹配用），最多 10 条。"""
+    """在线来源搜索（换源 / 手改匹配用），每个来源最多 5 条。"""
     svc = state.lyrics
     if svc is None:
         return {"items": []}
@@ -865,13 +869,20 @@ async def api_lyrics_prefs(bvid: str, payload: LyricsPrefsPatch) -> dict[str, An
 
 @app.post("/api/lyrics/{bvid}/use")
 async def api_lyrics_use(bvid: str, payload: LyricsUse) -> dict[str, Any]:
-    """采用某条 LRCLIB 候选并锁定。"""
+    """采用某条候选并锁定；source 省略时默认 lrclib。"""
     _lyrics_bvid(bvid)
     svc = state.lyrics
     if svc is None:
         return none_result("error")
     try:
-        return await svc.use_lrclib(bvid, payload.id)
+        return await svc.use_source(
+            bvid,
+            payload.source,
+            payload.id,
+            track=payload.track,
+            artist=payload.artist,
+            duration=payload.duration,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception:
@@ -890,6 +901,8 @@ class SettingsPatch(BaseModel):
     autoplay_next: bool | None = None
     lyrics_online: bool | None = None
     lyrics_bili: bool | None = None
+    lyrics_netease: bool | None = None
+    lyrics_qq: bool | None = None
     hidden_folders: list[int] | None = None
     theme: Literal["ink", "paper", "cream"] | None = None
 
@@ -917,6 +930,10 @@ async def api_set_settings(patch: SettingsPatch) -> dict[str, Any]:
         settings.lyrics_online = patch.lyrics_online
     if patch.lyrics_bili is not None:
         settings.lyrics_bili = patch.lyrics_bili
+    if patch.lyrics_netease is not None:
+        settings.lyrics_netease = patch.lyrics_netease
+    if patch.lyrics_qq is not None:
+        settings.lyrics_qq = patch.lyrics_qq
     if patch.hidden_folders is not None:
         settings.hidden_folders = patch.hidden_folders
     if patch.theme is not None:

@@ -330,10 +330,10 @@ def test_offset_mode_roundtrip(api):
 def test_prefs_pin_and_clear(api):
     resp = api.client.post(
         f"/api/lyrics/{BV}/prefs",
-        json={"pin_source": "lrclib", "pin_id": 31664182},
+        json={"pin_source": "lrclib", "pin_id": "31664182"},
     )
     assert resp.status_code == 200
-    assert resp.json()["pin"] == {"source": "lrclib", "id": 31664182}
+    assert resp.json()["pin"] == {"source": "lrclib", "id": "31664182"}
 
     resp = api.client.post(f"/api/lyrics/{BV}/prefs", json={"pin_source": None})
     assert resp.status_code == 200
@@ -356,6 +356,16 @@ def test_prefs_accept_bili_pin_without_id(api):
     resp = api.client.post(f"/api/lyrics/{BV}/prefs", json={"pin_source": "bili"})
     assert resp.status_code == 200
     assert resp.json()["pin"] == {"source": "bili", "id": None}
+
+
+def test_prefs_accepts_string_pin_id(api):
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/prefs",
+        json={"pin_source": "netease", "pin_id": "1910486894"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["pin"]["id"] == "1910486894"
+    assert resp.json()["pin"]["source"] == "netease"
 
 
 def test_pinned_bili_source_is_used(api, monkeypatch):
@@ -448,7 +458,8 @@ def test_sources_show_manual_subtitles(api, monkeypatch):
     assert by_source["bili"]["label"] == "B 站字幕（人工）"
     assert by_source["lrclib"]["available"] is True
     assert by_source["lrclib"]["matched"] == {
-        "id": 31664182,
+        "source": "lrclib",
+        "id": "31664182",
         "track": "夜航星",
         "artist": "不才",
         "duration": 304,
@@ -480,7 +491,7 @@ def test_search_endpoint(api, monkeypatch):
     resp = api.client.get("/api/lyrics/search", params={"q": "夜航星"})
     assert resp.status_code == 200
     items = resp.json()["items"]
-    assert len(items) == 10
+    assert len(items) == 5
     assert set(items[0]) >= {
         "id",
         "track",
@@ -495,6 +506,21 @@ def test_search_endpoint(api, monkeypatch):
     items = api.client.get("/api/lyrics/search", params={"q": "  "}).json()["items"]
     assert items == []
     assert captured == {}
+
+
+def test_search_returns_source_field(api):
+    async def fake_search(params):
+        return [record()]
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(api.svc, "_fetch_search", fake_search)
+    try:
+        resp = api.client.get("/api/lyrics/search", params={"q": "夜航星"})
+    finally:
+        monkeypatch.undo()
+    items = resp.json()["items"]
+    assert items[0]["source"] == "lrclib"
+    assert items[0]["id"] == "31664182"
 
 
 def test_use_lrclib_candidate(api, monkeypatch):
@@ -520,6 +546,50 @@ def test_use_unknown_candidate_returns_none(api):
     resp = api.client.post(f"/api/lyrics/{BV}/use", json={"id": 1})
     assert resp.status_code == 200
     assert resp.json()["status"] == "none"
+
+
+def test_use_accepts_source_and_string_id(api, monkeypatch):
+    async def fake_record(lrclib_id):
+        assert lrclib_id == 42
+        return record(id=42)
+
+    monkeypatch.setattr(api.svc, "_fetch_record", fake_record)
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/use",
+        json={"source": "lrclib", "id": "42"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["source"] == "lrclib"
+    assert data["meta"]["matched"]["id"] == "42"
+
+
+def test_use_rejects_unknown_source(api):
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/use",
+        json={"source": "kuwo", "id": "1"},
+    )
+    assert resp.status_code == 400
+
+
+def test_use_provider_with_switch_off_skips_provider(api):
+    calls: list[str] = []
+
+    class FakeProvider:
+        async def lyric(self, track):
+            calls.append(track.id)
+            return "[00:01.00]不该被调用"
+
+    api.svc.providers["netease"] = FakeProvider()
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/use",
+        json={"source": "netease", "id": "1910486894"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "none"
+    assert data["reason"] == "disabled"
+    assert calls == []
 
 
 # ---------------------------------------------------------------- B 站字幕客户端
@@ -639,6 +709,17 @@ def test_settings_lyrics_flags(monkeypatch):
         assert state["lyrics_bili"] is False
 
 
+def test_settings_roundtrip_new_lyrics_sources(api):
+    resp = api.client.post(
+        "/api/settings",
+        json={"lyrics_netease": False, "lyrics_qq": False},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["lyrics_netease"] is False
+    assert data["lyrics_qq"] is False
+
+
 # ---------------------------------------------------------------- 字幕地址 / 响应上限
 
 
@@ -712,7 +793,7 @@ async def test_subtitle_body_rejects_oversized_body():
 
 def test_resolve_meta_reports_pin(api, monkeypatch):
     api.client.post(
-        f"/api/lyrics/{BV}/prefs", json={"pin_source": "lrclib", "pin_id": 777}
+        f"/api/lyrics/{BV}/prefs", json={"pin_source": "lrclib", "pin_id": "777"}
     )
 
     async def fake_record(lrclib_id):
@@ -721,4 +802,4 @@ def test_resolve_meta_reports_pin(api, monkeypatch):
     monkeypatch.setattr(api.svc, "_fetch_record", fake_record)
     data = api.client.get(f"/api/lyrics/{BV}").json()
     assert data["status"] == "ok"
-    assert data["meta"]["pin"] == {"source": "lrclib", "id": 777}
+    assert data["meta"]["pin"] == {"source": "lrclib", "id": "777"}
