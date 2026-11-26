@@ -349,7 +349,7 @@
                   title="歌词延后 0.5 秒（]）" aria-label="歌词延后 0.5 秒">+0.5s</button>
               </div>
               <button class="np-lyrics-tool" id="np-lyrics-rematch" type="button" title="忽略缓存，重新匹配歌词">重新匹配</button>
-              <button class="np-lyrics-tool" id="np-lyrics-search-btn" type="button" title="在 LRCLIB 搜索歌词">搜索</button>
+              <button class="np-lyrics-tool" id="np-lyrics-search-btn" type="button" title="搜索在线歌词">搜索</button>
               <button class="np-lyrics-tool" id="np-lyrics-import-btn" type="button" title="导入本地 LRC 文件">导入</button>
               <button class="np-lyrics-tool" id="np-lyrics-sources-btn" type="button" title="更换歌词来源"
                 aria-haspopup="true" aria-expanded="false">换源</button>
@@ -380,7 +380,7 @@
           <div class="np-lyrics-search hidden" id="np-lyrics-search" role="dialog" aria-label="搜索歌词">
             <div class="np-lyrics-search-head">
               <input class="np-lyrics-search-input" id="np-lyrics-search-input" type="search"
-                autocomplete="off" spellcheck="false" placeholder="搜索歌名或歌手…" aria-label="搜索歌词" />
+                autocomplete="off" spellcheck="false" placeholder="搜索歌名或歌手（LRCLIB / 网易云 / QQ 音乐）…" aria-label="搜索歌词" />
               <button class="np-lyrics-tool" id="np-lyrics-search-close" type="button">关闭</button>
             </div>
             <div class="np-lyrics-search-result" id="np-lyrics-search-result"></div>
@@ -794,7 +794,7 @@
                 <div class="setting-row">
                   <div class="setting-copy">
                     <div class="setting-title">在线歌词</div>
-                    <div class="setting-desc">允许向 LRCLIB 查询同步歌词，只发送清洗后的歌名与歌手。</div>
+                    <div class="setting-desc">允许向 LRCLIB / 网易云音乐 / QQ 音乐查询同步歌词，只发送清洗后的歌名与歌手。</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="lyrics-online" checked />
@@ -808,6 +808,26 @@
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="lyrics-bili" checked />
+                    <span></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <div class="setting-title">网易云音乐</div>
+                    <div class="setting-desc">作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手。</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="lyrics-netease" checked />
+                    <span></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <div class="setting-title">QQ 音乐</div>
+                    <div class="setting-desc">作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手。</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="lyrics-qq" checked />
                     <span></span>
                   </label>
                 </div>

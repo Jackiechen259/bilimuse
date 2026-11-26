@@ -212,6 +212,8 @@ const state = {
     hidden_folders: [],
     lyrics_online: true,
     lyrics_bili: true,
+    lyrics_netease: true,
+    lyrics_qq: true,
   },
   preferences: loadPreferences(),
   version: '',
@@ -2323,6 +2325,8 @@ const LYRICS_SOURCE_LABELS = {
   local: '本地歌词',
   bili: 'B 站字幕',
   lrclib: 'LRCLIB',
+  netease: '网易云音乐',
+  qq: 'QQ 音乐',
   demo: '演示歌词',
 };
 const LYRICS_REASON_TIPS = {
@@ -2985,7 +2989,7 @@ async function lyricsRunSearch(query) {
   const box = $('np-lyrics-search-result');
   if (!box) return;
   if (!q) {
-    box.replaceChildren(npEl('p', 'np-lyrics-search-hint', '输入歌名或歌手后搜索 LRCLIB。'));
+    box.replaceChildren(npEl('p', 'np-lyrics-search-hint', '输入歌名或歌手后搜索在线歌词。'));
     return;
   }
   box.replaceChildren(npEl('p', 'np-lyrics-search-hint', '正在搜索…'));
@@ -2993,12 +2997,22 @@ async function lyricsRunSearch(query) {
     const data = await api(`/api/lyrics/search?q=${encodeURIComponent(q)}`);
     if (token !== lyricsSearchToken) return;
     const items = Array.isArray(data && data.items) ? data.items : [];
-    box.replaceChildren();
     if (!items.length) {
-      box.append(npEl('p', 'np-lyrics-search-hint', '没有找到候选，试试只用歌名或歌手。'));
+      box.replaceChildren(npEl('p', 'np-lyrics-search-hint', '没有找到候选，试试只用歌名或歌手。'));
       return;
     }
-    items.forEach((item) => box.append(lyricsSearchRow(item)));
+    const groups = new Map();
+    items.forEach((item) => {
+      const key = item.source || 'lrclib';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    });
+    box.replaceChildren();
+    groups.forEach((group, source) => {
+      const heading = npEl('p', 'np-lyrics-search-group', LYRICS_SOURCE_LABELS[source] || source);
+      box.append(heading);
+      group.forEach((item) => box.append(lyricsSearchRow(item)));
+    });
   } catch (err) {
     if (token !== lyricsSearchToken) return;
     box.replaceChildren(npEl('p', 'np-lyrics-search-hint is-error', `搜索失败：${err.message}`));
@@ -3010,11 +3024,16 @@ function lyricsSearchRow(item) {
   row.className = 'np-lyrics-result';
   const copy = document.createElement('div');
   copy.className = 'np-lyrics-result-copy';
-  copy.append(npEl('strong', 'np-lyrics-result-track', item.track || '未知曲目'));
+  const head = document.createElement('div');
+  head.className = 'np-lyrics-result-head';
+  head.append(npEl('strong', 'np-lyrics-result-track', item.track || '未知曲目'));
+  head.append(npEl('span', 'np-lyrics-result-source',
+    LYRICS_SOURCE_LABELS[item.source] || item.source || 'LRCLIB'));
+  copy.append(head);
   const meta = [];
   if (item.artist) meta.push(item.artist);
   if (Number(item.duration) > 0) meta.push(fmtTime(Number(item.duration)));
-  meta.push(item.synced ? '同步歌词' : '纯文本');
+  if (item.synced) meta.push('同步歌词');
   copy.append(npEl('span', 'np-lyrics-result-meta', meta.join(' · ')));
   const use = document.createElement('button');
   use.type = 'button';
@@ -3027,17 +3046,24 @@ function lyricsSearchRow(item) {
 
 async function lyricsUseCandidate(item) {
   const bvid = lyricsBvid();
-  const id = Number(item && item.id);
-  if (!bvid || !Number.isFinite(id)) return;
+  const id = item && item.id != null ? String(item.id) : '';
+  if (!bvid || !id) return;
+  const source = item.source || 'lrclib';
   const token = ++state.lyricsToken;
   try {
     const res = await api(`/api/lyrics/${encodeURIComponent(bvid)}/use`, {
       method: 'POST',
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({
+        source,
+        id,
+        track: item.track || '',
+        artist: item.artist || '',
+        duration: Number(item.duration) || 0,
+      }),
     });
     if (token !== state.lyricsToken) return;
     if (!state.lyricsOpen || lyricsBvid() !== bvid) return;
-    state.lyricsPrefs.pinSource = 'lrclib';
+    state.lyricsPrefs.pinSource = source;
     state.lyricsPrefs.pinId = id;
     lyricsCloseSearch();
     lyricsCloseSources();
@@ -3124,12 +3150,14 @@ function lyricsSourceRow(item, auto) {
     button.title = '这个来源当前不可用';
   }
   button.addEventListener('click', () => {
-    if (!auto && source === 'lrclib' && item.matched && item.matched.id != null) {
-      // 换源点 LRCLIB：/use 会取具体候选并锁定；只发 pin_source=lrclib 没有 id 会 400
+    if (!auto && item.matched && item.matched.id != null) {
+      // 任意来源有具体候选时都走 /use，服务端会按 source 拉取并锁定。
       lyricsUseCandidate({
-        id: item.matched.id,
+        source,
+        id: String(item.matched.id),
         track: item.matched.track,
         artist: item.matched.artist,
+        duration: item.matched.duration,
       });
       return;
     }
@@ -3910,9 +3938,11 @@ function syncSettingsUi() {
   const lossless = $('prefer-lossless');
   if (lossless) lossless.checked = s.prefer_lossless !== false;
   if ($('btr-toggle')) $('btr-toggle').checked = enabled;
-  // 歌词两个来源开关：默认都开着，老配置里缺字段也按开启处理
+  // 歌词来源开关：默认都开着，老配置里缺字段也按开启处理
   if ($('lyrics-online')) $('lyrics-online').checked = s.lyrics_online !== false;
   if ($('lyrics-bili')) $('lyrics-bili').checked = s.lyrics_bili !== false;
+  if ($('lyrics-netease')) $('lyrics-netease').checked = s.lyrics_netease !== false;
+  if ($('lyrics-qq')) $('lyrics-qq').checked = s.lyrics_qq !== false;
 
   document.querySelectorAll('#settings-concurrency [data-value]').forEach((btn) => {
     const selected = Number(btn.dataset.value) === Number(s.concurrency);
@@ -4457,6 +4487,12 @@ $('lyrics-online').addEventListener('change', (evt) => {
 });
 $('lyrics-bili').addEventListener('change', (evt) => {
   saveSettings({ lyrics_bili: evt.target.checked });
+});
+$('lyrics-netease').addEventListener('change', (evt) => {
+  saveSettings({ lyrics_netease: evt.target.checked });
+});
+$('lyrics-qq').addEventListener('change', (evt) => {
+  saveSettings({ lyrics_qq: evt.target.checked });
 });
 
 $('volume').addEventListener('input', (evt) => {
