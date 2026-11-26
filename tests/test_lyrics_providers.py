@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import time
 
 import httpx
 import pytest
@@ -272,3 +274,176 @@ async def test_online_source_priority_breaks_exact_ties(tmp_path, monkeypatch):
     service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
     result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
     assert result["source"] == "netease"
+
+
+# ---------------------------------------------------------------- 降级与预算
+
+
+class _TimeoutFakeProvider(FakeProvider):
+    """search 直接超时的来源。"""
+
+    async def search(self, keyword: str):
+        self.searches.append(keyword)
+        raise httpx.ReadTimeout("超时")
+
+
+class _SlowSearchFakeProvider(FakeProvider):
+    """search 比预算慢的来源。"""
+
+    def __init__(self, source, tracks=(), lyric_text=None, *, delay: float):
+        super().__init__(source, tracks, lyric_text)
+        self.delay = delay
+
+    async def search(self, keyword: str):
+        self.searches.append(keyword)
+        await asyncio.sleep(self.delay)
+        return list(self.tracks)
+
+
+class _SlowLyricFakeProvider(FakeProvider):
+    """元数据命中、但 lyric 比预算慢的来源。"""
+
+    def __init__(self, source, tracks=(), lyric_text=None, *, delay: float):
+        super().__init__(source, tracks, lyric_text)
+        self.delay = delay
+
+    async def lyric(self, track):
+        self.lyric_ids.append(track.id)
+        await asyncio.sleep(self.delay)
+        return self.lyric_text
+
+
+async def _cancel_inflight(service) -> None:
+    """取消被 shield 保护的后台搜索任务，避免测试结束时遗留 pending task。"""
+    pending = list(service._search_inflight.values())
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def test_provider_timeout_degrades_only_that_source(tmp_path, monkeypatch):
+    netease = _TimeoutFakeProvider("netease")
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "ok"
+    assert result["source"] == "qq"
+    assert result["meta"]["available"]["qq"] is True
+    assert result["meta"]["available"]["netease"] is False
+
+
+async def test_all_provider_timeouts_yield_timeout_reason(tmp_path, monkeypatch):
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(
+        tmp_path,
+        monkeypatch,
+        netease=_TimeoutFakeProvider("netease"),
+        qq=_TimeoutFakeProvider("qq"),
+    )
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "none"
+    assert result["reason"] == "timeout"
+
+
+async def test_online_search_budget_cancels_slow_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(lyrics, "ONLINE_SEARCH_BUDGET", 0.05)
+    slow = _SlowSearchFakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+        delay=1.0,
+    )
+
+    async def lrclib(params):
+        return [
+            {
+                "id": 31664182,
+                "trackName": "夜航星",
+                "artistName": "不才",
+                "albumName": "",
+                "duration": 304,
+                "instrumental": False,
+                "syncedLyrics": "[00:01.00]夜航星",
+                "plainLyrics": "夜航星",
+            }
+        ]
+
+    service = online_service(tmp_path, monkeypatch, netease=slow)
+    monkeypatch.setattr(service, "_fetch_search", lrclib)
+
+    started = time.monotonic()
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5  # 远小于慢来源的 1s
+    assert result["status"] == "ok"
+    assert result["source"] == "lrclib"
+    await _cancel_inflight(service)
+
+
+async def test_lyric_fetch_budget_bounds_slow_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(lyrics, "LYRIC_FETCH_BUDGET", 0.05)
+    slow = _SlowLyricFakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+        delay=1.0,
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=slow)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    started = time.monotonic()
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5  # 不等待 lyric 的 1s
+    assert result["status"] == "none"
+    assert result["reason"] in {"not_found", "timeout"}
+
+
+async def test_failed_top_lyric_fetch_falls_through_to_next(tmp_path, monkeypatch):
+    provider = FakeProvider(
+        "netease",
+        [
+            provider_track("netease", "1", "夜航星", "不才", 304),
+            provider_track("netease", "2", "夜航星", "不才", 304),
+        ],
+    )
+    lrc = "[00:01.00]夜航星\n[00:02.00]第二行"
+
+    async def lyric(track):
+        provider.lyric_ids.append(track.id)
+        return None if track.id == "1" else lrc
+
+    async def no_lrclib(params):
+        return []
+
+    monkeypatch.setattr(provider, "lyric", lyric)
+    service = online_service(tmp_path, monkeypatch, netease=provider)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "ok"
+    assert result["source"] == "netease"
+    assert result["meta"]["matched"]["id"] == "2"
+    assert [line["text"] for line in result["lines"]] == ["夜航星", "第二行"]
+    assert set(provider.lyric_ids) == {"1", "2"}
