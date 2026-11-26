@@ -2332,7 +2332,7 @@ const LYRICS_SOURCE_LABELS = {
 const LYRICS_REASON_TIPS = {
   not_found: {
     title: '没有找到这首歌的歌词',
-    hint: '可以搜索 LRCLIB 候选，或导入本地 LRC 文件。歌词不会影响播放。',
+    hint: '可以搜索在线歌词候选，或导入本地 LRC 文件。歌词不会影响播放。',
     actions: ['import', 'search', 'retry'],
   },
   disabled: {
@@ -2342,7 +2342,7 @@ const LYRICS_REASON_TIPS = {
   },
   not_logged_in: {
     title: '登录后才能读取 B 站字幕',
-    hint: '登录后可自动使用人工字幕；也可以搜索 LRCLIB 或导入本地 LRC。',
+    hint: '登录后可自动使用人工字幕；也可以搜索在线歌词或导入本地 LRC。',
     actions: ['login', 'search', 'import'],
   },
   timeout: {
@@ -2722,7 +2722,7 @@ function lyricsRenderToolbar() {
   const searchBtn = $('np-lyrics-search-btn');
   if (searchBtn) {
     searchBtn.disabled = !bvid || state.demo;
-    searchBtn.title = state.demo ? '演示模式不搜索在线歌词' : '在 LRCLIB 搜索歌词';
+    searchBtn.title = state.demo ? '演示模式不搜索在线歌词' : '搜索在线歌词';
   }
   const down = $('np-lyrics-offset-down');
   const up = $('np-lyrics-offset-up');
@@ -3033,7 +3033,7 @@ function lyricsSearchRow(item) {
   const meta = [];
   if (item.artist) meta.push(item.artist);
   if (Number(item.duration) > 0) meta.push(fmtTime(Number(item.duration)));
-  if (item.synced) meta.push('同步歌词');
+  if (item.synced === true) meta.push('同步歌词');
   copy.append(npEl('span', 'np-lyrics-result-meta', meta.join(' · ')));
   const use = document.createElement('button');
   use.type = 'button';
@@ -3157,7 +3157,7 @@ function lyricsSourceRow(item, auto) {
         id: String(item.matched.id),
         track: item.matched.track,
         artist: item.matched.artist,
-        duration: item.matched.duration,
+        duration: Number(item.matched.duration) || 0,
       });
       return;
     }
