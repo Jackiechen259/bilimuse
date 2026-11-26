@@ -46,7 +46,6 @@ DEMO_BVIDS = ("DEMO0001", "DEMO0002", "DEMO0003")
 
 MAX_LRC_BYTES = 256 * 1024
 MAX_LRC_LINES = 2000
-MAX_SEARCH_RESULTS = 10
 MAX_CANDIDATES = 3
 MAX_QUERIES = 4
 MIN_AI_LINES = 4
@@ -213,6 +212,21 @@ def _as_float(value: Any) -> float:
         return float(value)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _clean_pin_text(value: Any) -> str | None:
+    """pin 元数据写入前统一成去空白字符串；空串视为没有值。"""
+    text = str(value).strip()
+    return text or None
+
+
+def _clean_pin_duration(value: Any) -> int | None:
+    """pin 时长统一成非负整数；0 视为没有值（与偏好读取保持一致）。"""
+    try:
+        duration = int(_as_float(value))
+    except (ValueError, OverflowError):
+        return None
+    return max(0, duration) or None
 
 
 def _id_sort_key(value: Any) -> tuple[int, Any]:
@@ -858,9 +872,8 @@ def _search_items(
     records: Iterable[Any], source: str, limit: int
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for record in list(records or [])[:limit]:
-        if not isinstance(record, dict):
-            continue
+    # 先过滤再截断：非 dict 的脏数据不能占掉每个来源的名额
+    for record in [item for item in records or [] if isinstance(item, dict)][:limit]:
         items.append(
             {
                 "source": source,
@@ -914,6 +927,11 @@ class LyricsService:
         ] = OrderedDict()
         # 换源快照：bvid -> (expires, snapshot)
         self._snapshots: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        # 最近一次解析中各在线来源的命中（不只是最终采用的来源）：
+        # bvid -> {source: matched}，仅在写 /sources 快照时消费。
+        self._online_matched: OrderedDict[
+            str, dict[str, dict[str, Any]]
+        ] = OrderedDict()
         if providers is None:
             providers = (
                 {
@@ -1095,13 +1113,18 @@ class LyricsService:
                     if source in {"lrclib", "netease", "qq"} and new_id is None:
                         raise ValueError("该来源需要提供 id")
                     entry: dict[str, Any] = {"source": source, "id": new_id}
-                    for key, raw_value in (
-                        ("track", pin_track),
-                        ("artist", pin_artist),
-                        ("duration", pin_duration),
-                    ):
-                        if raw_value is not _UNSET and raw_value is not None:
-                            entry[key] = raw_value
+                    if pin_track is not _UNSET and pin_track is not None:
+                        track_text = _clean_pin_text(pin_track)
+                        if track_text is not None:
+                            entry["track"] = track_text
+                    if pin_artist is not _UNSET and pin_artist is not None:
+                        artist_text = _clean_pin_text(pin_artist)
+                        if artist_text is not None:
+                            entry["artist"] = artist_text
+                    if pin_duration is not _UNSET and pin_duration is not None:
+                        duration_value = _clean_pin_duration(pin_duration)
+                        if duration_value is not None:
+                            entry["duration"] = duration_value
                     prefs["pin"] = entry
             else:  # 只更新 pin 的附加字段 / id
                 if not prefs.get("pin"):
@@ -1114,16 +1137,26 @@ class LyricsService:
                         if not text or not valid_source_id(prefs["pin"]["source"], text):
                             raise ValueError("pin_id 不合法")
                         prefs["pin"]["id"] = text
-                for key, raw_value in (
-                    ("track", pin_track),
-                    ("artist", pin_artist),
-                    ("duration", pin_duration),
-                ):
-                    if raw_value is not _UNSET:
-                        if raw_value is None:
-                            prefs["pin"].pop(key, None)
-                        else:
-                            prefs["pin"][key] = raw_value
+                # 附加字段写入前统一规范化，保证 update_prefs 的返回值与之后
+                # preferences() 从磁盘读到的值一致。
+                for key, raw_value in (("track", pin_track), ("artist", pin_artist)):
+                    if raw_value is _UNSET:
+                        continue
+                    text = None if raw_value is None else _clean_pin_text(raw_value)
+                    if text is None:
+                        prefs["pin"].pop(key, None)
+                    else:
+                        prefs["pin"][key] = text
+                if pin_duration is not _UNSET:
+                    duration_value = (
+                        None
+                        if pin_duration is None
+                        else _clean_pin_duration(pin_duration)
+                    )
+                    if duration_value is None:
+                        prefs["pin"].pop("duration", None)
+                    else:
+                        prefs["pin"]["duration"] = duration_value
         self._write_prefs(bvid, prefs)
         return prefs
 
@@ -1319,6 +1352,7 @@ class LyricsService:
             self._snapshots.popitem(last=False)
 
     def _remember_snapshot(self, bvid: str, result: dict[str, Any]) -> None:
+        stored = self._online_matched.pop(bvid, None)
         if str(result.get("source") or "") in {"local", "demo"}:
             return
         if result.get("status") == "none" and str(result.get("reason") or "") in {
@@ -1329,11 +1363,15 @@ class LyricsService:
         meta = result.get("meta") or {}
         if meta.get("pin"):
             return
-        online_matched: dict[str, dict[str, Any]] = {}
-        matched = meta.get("matched")
-        source = str(result.get("source") or "")
-        if isinstance(matched, dict) and source in {"lrclib", "netease", "qq"}:
-            online_matched[source] = matched
+        if stored is not None:
+            online_matched = dict(stored)
+        else:
+            # 兼容没有经过在线阶梯的解析路径：至少记住最终采用的在线来源
+            online_matched = {}
+            matched = meta.get("matched")
+            source = str(result.get("source") or "")
+            if isinstance(matched, dict) and source in {"lrclib", "netease", "qq"}:
+                online_matched[source] = matched
         entry_id: int | None = None
         cached = self._bili_cache.get(bvid)
         if cached is not None:
@@ -1772,6 +1810,8 @@ class LyricsService:
         duration: float,
         refresh: bool,
     ) -> dict[str, Any]:
+        # 每次解析开始时清掉上一轮的在线命中，避免它漏进这次解析的快照
+        self._online_matched.pop(bvid, None)
         prefs = self._read_prefs(bvid)
         local = self._load_local(bvid)
         if local is not None:
@@ -1965,7 +2005,12 @@ class LyricsService:
                     await asyncio.gather(subtitle_task, return_exceptions=True)
                 if pinned is not None:
                     return pinned
-            elif source in PROVIDER_SOURCES and online and pin_id is not None:
+            elif (
+                source in PROVIDER_SOURCES
+                and online
+                and pin_id is not None
+                and self._provider_enabled(source)
+            ):
                 provider = self.providers.get(source)
                 if provider is not None:
                     text: str | None = None
@@ -2089,6 +2134,23 @@ class LyricsService:
                 else:
                     saw_timeout = saw_timeout or online_timeout
                     saw_error = saw_error or online_error
+                # 换源快照要记住所有命中来源，而不只是最终采用的那一个：
+                # 每个来源取排序后第一条真正带歌词的记录。
+                matched_sources: dict[str, dict[str, Any]] = {}
+                for record, _score in ranked:
+                    rec_source = str(record.get("source") or "")
+                    if (
+                        rec_source in {"lrclib", "netease", "qq"}
+                        and rec_source not in matched_sources
+                        and _record_lines(record)[0]
+                    ):
+                        matched_sources[rec_source] = _matched(record)
+                        available[rec_source] = True
+                if matched_sources:
+                    self._online_matched[bvid] = matched_sources
+                    self._online_matched.move_to_end(bvid)
+                    while len(self._online_matched) > 128:
+                        self._online_matched.popitem(last=False)
                 for record, _score in ranked:
                     result = self._record_result(record, available)
                     if result is None:
@@ -2337,6 +2399,8 @@ class LyricsService:
         origin = str(source or "lrclib").strip().lower()
         if origin not in {"lrclib", *PROVIDER_SOURCES}:
             raise ValueError("未知的歌词来源")
+        if origin in PROVIDER_SOURCES and not self._provider_enabled(origin):
+            return none_result("disabled")
         if not config.settings.lyrics_online:
             return none_result("disabled")
         item_id = str(item_id or "").strip()

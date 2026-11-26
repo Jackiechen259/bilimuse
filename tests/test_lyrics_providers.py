@@ -518,3 +518,189 @@ async def test_sources_lists_netease_and_qq(tmp_path, monkeypatch):
     assert by_source["netease"]["available"] is True
     assert by_source["netease"]["matched"]["id"] == "1"
     assert by_source["qq"]["available"] is False
+
+
+# ---------------------------------------------------------------- 来源开关
+
+
+async def test_provider_pin_respects_disabled_switch(tmp_path, monkeypatch):
+    """关闭的网易云即使被 pin 也不能调用 provider，并继续走正常阶梯。"""
+    netease = FakeProvider("netease", [], lyric_text="[00:01.00]夜航星")
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+
+    async def no_lrclib(params):
+        return []
+
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+    monkeypatch.setattr(config.settings, "lyrics_netease", False)
+
+    bvid = "BV1xx411c7mD"
+    service.update_prefs(
+        bvid, pin_source="netease", pin_id="1910486894",
+        pin_track="夜航星", pin_artist="不才", pin_duration=304,
+    )
+    result = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+
+    assert netease.lyric_ids == []
+    assert netease.searches == []
+    assert result["status"] == "none"
+    assert result["source"] != "netease"
+
+
+async def test_cached_netease_result_ignored_when_switch_off(tmp_path, monkeypatch):
+    service = online_service(tmp_path, monkeypatch)
+    bvid = "BV1xx411c7mD"
+    prefs = service._read_prefs(bvid)
+    result = lyrics._ok_result(
+        "netease",
+        "",
+        [lyrics.LyricLine(1.0, "夜航星")],
+        True,
+        matched={
+            "source": "netease",
+            "id": "1",
+            "track": "夜航星",
+            "artist": "不才",
+            "duration": 304,
+        },
+    )
+    service._write_cache(bvid, result, prefs)
+    assert service._read_cache(bvid, prefs) is not None
+
+    monkeypatch.setattr(config.settings, "lyrics_netease", False)
+    assert service._read_cache(bvid, prefs) is None
+
+
+async def test_snapshot_invalidated_when_either_switch_flips(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+    bvid = "BV1xx411c7mD"
+
+    await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+    assert service._snapshot(bvid) is not None
+
+    monkeypatch.setattr(config.settings, "lyrics_netease", False)
+    assert service._snapshot(bvid) is None
+
+    monkeypatch.setattr(config.settings, "lyrics_netease", True)
+    assert service._snapshot(bvid) is not None
+
+    monkeypatch.setattr(config.settings, "lyrics_qq", False)
+    assert service._snapshot(bvid) is None
+
+
+async def test_search_omits_disabled_provider(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)],
+    )
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+
+    async def fake_search(params):
+        return [
+            {
+                "id": 31664182,
+                "trackName": "夜航星",
+                "artistName": "不才",
+                "albumName": "",
+                "duration": 304,
+                "instrumental": False,
+                "syncedLyrics": "[00:01.00]夜航星",
+                "plainLyrics": "",
+            }
+        ]
+
+    monkeypatch.setattr(service, "_fetch_search", fake_search)
+    monkeypatch.setattr(config.settings, "lyrics_netease", False)
+
+    items = await service.search("夜航星")
+
+    assert [item["source"] for item in items] == ["lrclib", "qq"]
+    assert netease.searches == []
+    assert qq.searches
+
+
+async def test_snapshot_keeps_all_online_matched_sources(tmp_path, monkeypatch):
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)],
+        lyric_text="[00:01.00]夜航星",
+    )
+
+    async def lrclib(params):
+        return [
+            {
+                "id": 31664182,
+                "trackName": "夜航星",
+                "artistName": "不才",
+                "albumName": "",
+                "duration": 304,
+                "instrumental": False,
+                "syncedLyrics": "[00:01.00]夜航星",
+                "plainLyrics": "",
+            }
+        ]
+
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+    monkeypatch.setattr(service, "_fetch_search", lrclib)
+    bvid = "BV1xx411c7mD"
+
+    result = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "ok"
+
+    snapshot = service._snapshot(bvid)
+    assert snapshot is not None
+    online_matched = snapshot["online_matched"]
+    assert set(online_matched) == {"lrclib", "netease", "qq"}
+    assert online_matched["lrclib"]["id"] == "31664182"
+    assert online_matched["netease"]["id"] == "1"
+    assert online_matched["qq"]["id"] == "001HGu5r2X2t6f"
+    assert bvid not in service._online_matched  # 已被快照消费
+
+    items = await service.sources(bvid, title="完全不同的标题", duration=304)
+    by_source = {item["source"]: item for item in items}
+    assert by_source["lrclib"]["available"] is True
+    assert by_source["netease"]["available"] is True
+    assert by_source["qq"]["available"] is True
+
+
+def test_update_prefs_normalizes_pin_metadata(tmp_path, monkeypatch):
+    service = online_service(tmp_path, monkeypatch)
+    bvid = "BV1xx411c7mD"
+
+    updated = service.update_prefs(
+        bvid,
+        pin_source="netease",
+        pin_id=" 1910486894 ",
+        pin_track="  夜航星 ",
+        pin_artist=" 不才 ",
+        pin_duration="304",
+    )
+
+    assert updated["pin"] == {
+        "source": "netease",
+        "id": "1910486894",
+        "track": "夜航星",
+        "artist": "不才",
+        "duration": 304,
+    }
+    assert service.preferences(bvid)["pin"] == updated["pin"]
+
