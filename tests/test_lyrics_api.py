@@ -710,14 +710,16 @@ def test_settings_lyrics_flags(monkeypatch):
 
 
 def test_settings_roundtrip_new_lyrics_sources(api):
+    # fixture 默认把两个新开关关掉；这里改成 True，确保设置写回真的生效，
+    # 而不是只回显了默认值。
     resp = api.client.post(
         "/api/settings",
-        json={"lyrics_netease": False, "lyrics_qq": False},
+        json={"lyrics_netease": True, "lyrics_qq": True},
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["lyrics_netease"] is False
-    assert data["lyrics_qq"] is False
+    assert data["lyrics_netease"] is True
+    assert data["lyrics_qq"] is True
 
 
 # ---------------------------------------------------------------- 字幕地址 / 响应上限
