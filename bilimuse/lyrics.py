@@ -671,7 +671,7 @@ def rank_matches(
 
     ``require_lyrics=False`` 时允许没有歌词的元数据候选（在线来源先择优再取词）。
     过滤：器乐/伴奏、没有可用歌词（仅在 require_lyrics 时）、标题歌手冲突、
-    时长差 > 45s。排序：总分降序 → 有同步歌词优先 → 时长更近 → id（按字符串比较）小。
+    时长差 > 45s。排序：总分降序 → 有同步歌词优先 → 时长更近 → id（数字按数值）小。
     """
     video = _as_float(video_duration)
     ranked: list[tuple[dict[str, Any], float, bool, float, float]] = []
@@ -1192,7 +1192,9 @@ class LyricsService:
         if result["status"] == "ok":
             if source not in {"lrclib", "bili", "netease", "qq"}:
                 return None
-            if source == "lrclib" and not config.settings.lyrics_online:
+            # lyrics_online 是三家在线来源的总开关；关闭后连缓存也不认，
+            # 否则已缓存的网易云 / QQ 结果会绕过总开关继续展示。
+            if source in {"lrclib", "netease", "qq"} and not config.settings.lyrics_online:
                 return None
             if source == "bili" and not config.settings.lyrics_bili:
                 return None
@@ -1222,6 +1224,8 @@ class LyricsService:
             "netease",
             "qq",
         }:
+            return
+        if source in {"lrclib", "netease", "qq"} and not config.settings.lyrics_online:
             return
         if source == "netease" and not config.settings.lyrics_netease:
             return

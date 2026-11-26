@@ -98,6 +98,20 @@ async def test_netease_lyric_returns_lrc_and_respects_nolyric():
     assert empty is None
 
 
+async def test_netease_lyric_respects_uncollected():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"uncollected": True, "lrc": {"lyric": "[00:01.00]不该返回"}},
+        )
+
+    async with make_client(handler) as client:
+        text = await providers.NeteaseProvider(client).lyric(
+            providers.ProviderTrack(source="netease", id="2", track="夜航星")
+        )
+    assert text is None
+
+
 async def test_qq_search_normalizes_mid_and_interval():
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
@@ -569,6 +583,41 @@ async def test_cached_netease_result_ignored_when_switch_off(tmp_path, monkeypat
 
     monkeypatch.setattr(config.settings, "lyrics_netease", False)
     assert service._read_cache(bvid, prefs) is None
+
+
+async def test_cached_online_result_ignored_when_master_switch_off(tmp_path, monkeypatch):
+    """lyrics_online 是总开关：关闭后已缓存的在线结果也必须失效。"""
+    netease = FakeProvider("netease", [], lyric_text="[00:01.00]夜航星")
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+    bvid = "BV1xx411c7mD"
+    prefs = service._read_prefs(bvid)
+    result = lyrics._ok_result(
+        "netease",
+        "",
+        [lyrics.LyricLine(1.0, "夜航星")],
+        True,
+        matched={
+            "source": "netease",
+            "id": "1",
+            "track": "夜航星",
+            "artist": "不才",
+            "duration": 304,
+        },
+    )
+    service._write_cache(bvid, result, prefs)
+    assert service._read_cache(bvid, prefs) is not None
+
+    async def no_lrclib(params):
+        return []
+
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+    monkeypatch.setattr(config.settings, "lyrics_online", False)
+
+    assert service._read_cache(bvid, prefs) is None
+    resolved = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+    assert resolved["status"] == "none"
+    assert resolved["reason"] == "disabled"
+    assert netease.lyric_ids == []
 
 
 async def test_snapshot_invalidated_when_either_switch_flips(tmp_path, monkeypatch):
