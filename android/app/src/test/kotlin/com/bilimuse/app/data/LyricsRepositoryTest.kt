@@ -1421,7 +1421,7 @@ class LyricsRepositoryTest {
     }
 
     @Test
-    fun sourcesReuseResolveSnapshot() {
+    fun sourcesProbeUsesSearchCache() {
         fakeBili.tracks = listOf(aiTrack())
         respond { json(JsonArray(listOf(recordJson()))) }
         val repo = repository()
@@ -1634,7 +1634,8 @@ class LyricsRepositoryTest {
         override suspend fun lyric(track: ProviderTrack): String? = track.syncedLyrics
     }
 
-    private class FakeBili : LyricsBiliSource {        override var loggedIn: Boolean = true
+    private class FakeBili : LyricsBiliSource {
+        override var loggedIn: Boolean = true
         var tracks: List<SubtitleTrack> = emptyList()
         var body: JsonObject = JsonObject(emptyMap())
         var pageDuration: Int = 0

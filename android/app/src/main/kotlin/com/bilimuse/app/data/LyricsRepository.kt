@@ -141,11 +141,7 @@ class LyricsRepository(
                     online = settings.lyricsOnline,
                     biliEnabled = settings.lyricsBili,
                     loggedIn = bili.loggedIn,
-                    durationSec = durationSec,
                     biliKind = result.meta.available.bili,
-                    onlineMatched = result.meta.matched?.let { matched ->
-                        mapOf(matched.source.ifBlank { result.source } to matched)
-                    }.orEmpty(),
                 ),
             )
         }
@@ -212,12 +208,10 @@ class LyricsRepository(
                 online = settings.lyricsOnline,
                 biliEnabled = settings.lyricsBili,
                 loggedIn = bili.loggedIn,
-                durationSec = durationSec,
                 biliKind = biliKind,
-                onlineMatched = onlineMatched,
             ),
         )
-        return sourceItems(localAvailable, biliKind, null, onlineMatched, demo)
+        return sourceItems(localAvailable, biliKind, onlineMatched, demo)
     }
 
     private fun putSnapshot(bvid: String, snapshot: ProbeSnapshot) {
@@ -230,7 +224,6 @@ class LyricsRepository(
     private fun sourceItems(
         localAvailable: Boolean,
         biliKind: String,
-        biliEntryId: Int?,
         onlineMatched: Map<String, LyricsMatched?>,
         demo: Boolean,
     ): List<LyricsSourceOption> {
@@ -1877,9 +1870,7 @@ class LyricsRepository(
         val online: Boolean,
         val biliEnabled: Boolean,
         val loggedIn: Boolean,
-        val durationSec: Int,
         val biliKind: String,
-        val onlineMatched: Map<String, LyricsMatched?> = emptyMap(),
     )
 
     companion object {

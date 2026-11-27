@@ -761,13 +761,13 @@ private fun sourceOptionDescription(option: LyricsSourceOption): String = when (
     "lrclib" -> if (option.available) {
         option.matched?.let { "${it.track} · ${it.artist}".trim() } ?: "已匹配到条目"
     } else {
-        "没有匹配到，可在「搜索」里手动选"
+        "没有匹配到或来源已关闭，可在「搜索」里手动选"
     }
     "netease", "qq" -> if (option.available) {
         option.matched?.let { listOf(it.track, it.artist).filter(String::isNotBlank).joinToString(" · ") }
             ?: "已匹配到条目"
     } else {
-        "没有匹配到，可在「搜索」里手动选"
+        "没有匹配到或来源已关闭，可在「搜索」里手动选"
     }
     "demo" -> if (option.available) "演示模式歌词" else "仅演示曲目可用"
     else -> if (option.available) "可用" else "不可用"
