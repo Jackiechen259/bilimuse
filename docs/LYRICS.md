@@ -228,6 +228,9 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
 | 演示歌词 | 代码常量 | 不落盘、不联网 |
 
 - `bvid` 必须匹配 `^[A-Za-z0-9]{1,24}$`，否则接口返回 400，任何情况下都不拼路径。
+- 安卓偏好结构版本为 **2**（`PREFS_VERSION = 2`）：`pinId` 统一按字符串写入；读取 v1 文件里的
+  数字 `pinId` 时自动转成字符串（`FlexibleStringSerializer`），缺少 `offsetMode` 的旧文件按
+  非零偏移 → `manual`、零偏移 → `auto` 迁移。
 - 缓存键是 `bvid`；缓存内容带 `v`（结构版本，当前为 **3**），版本不符直接丢弃
   （v2 及更早的缓存会在下次解析时被覆盖）。
 - 缓存来源白名单为 `lrclib` / `bili` / `netease` / `qq`；读取时若 `lyrics_online` 已关闭，
@@ -435,24 +438,43 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
   工具行含来源标签、匹配信息、偏移、导入、换源、搜索、重试、收起（换源用
   `ModalBottomSheet` 列 `sources`，搜索用对话框调 `search` 再 `useCandidate`）。
 - 数据层：
-  - `data/LyricsModels.kt`：`LyricsLine(timeMs, text)`、`LyricsResult`、`LyricsCandidate`、`LyricsSourceOption`；
+  - `data/LyricsModels.kt`：`LyricsLine(timeMs, text)`、`LyricsResult`、`LyricsMeta`、
+    `LyricsMatched`、`LyricsAvailable`、`LyricsCandidate`、`LyricsSourceOption`、`LyricsPrefs`；
+    `LyricsCandidate.id` / `LyricsMatched.id` / `LyricsPrefs.pinId` 全部是字符串；
   - `data/LyricsLrc.kt`：解析与编码回退（纯 JVM，可单测）；
-  - `data/LyricsMatch.kt`：清洗、候选、打分（纯 JVM，可单测）；
-  - `data/LyricsRepository.kt`：本地文件、缓存、LRCLIB、B 站字幕；
+  - `data/LyricsMatch.kt`：清洗、候选、查询计划、打分与硬过滤（纯 JVM，可单测）；
+  - `data/LyricsOffset.kt`：自动偏移校准纯函数（与 Python 同一套常量）；
+  - `data/LyricsProviders.kt`：网易云 / QQ 非官方客户端（`NeteaseProvider` / `QQMusicProvider`）
+    与 `ProviderTrack` / `LyricsProvider` / `providerKeywords`；响应体上限 4 MB、超时 6 秒、
+    QQ 歌词先 base64 解码；经独立的 `defaultProviderClient()` 发请求，与 B 站客户端隔离；
+  - `data/LyricsRepository.kt`：来源阶梯、本地文件、缓存、并行 LRCLIB、B 站字幕、跨来源择优、
+    per-source pin 与校准；
   - `data/BiliClient.kt`：`subtitleTracks(bvid, cid)`、`subtitleBody(url)`，带 URL 白名单。
+- 在线搜索与换源：
+  - `search(query)` 并行查询 LRCLIB / 网易云 / QQ，按来源分组，每来源最多 5 条、总计 15 条；
+    单个来源 6 秒预算，慢来源超时只丢自己的结果；
+  - 在线搜索阶段整轮预算 7 秒，前 5 条候选各自最多 3 秒拉取歌词；
+  - 换源菜单固定六项（local → bili → lrclib → netease → qq → demo），三家在线来源各自带
+    `matched`（字符串 id）；`useCandidate` / `setPin` 写入带展示信息的 per-source pin
+    （`pinSource` / `pinId` / `pinTrack` / `pinArtist` / `pinDuration`）。
+- 偏好与缓存版本：`LyricsPrefs.v = 2`（`pinId` 字符串化，兼容并迁移 v1 的数字 id），
+  缓存结构版本 `CACHE_VERSION = 3`，版本不符的缓存直接丢弃。
 - `MainViewModel`：`LyricsUiState`（定义在 ViewModel 层）与 `lyrics: StateFlow<LyricsUiState>`、
-  `toggleLyrics / openLyrics / closeLyrics / reloadLyrics / setLyricsOffset / importLyrics`；
+  `toggleLyrics / openLyrics / closeLyrics / reloadLyrics / setLyricsOffset / importLyrics /
+  searchLyrics / useLyricsCandidate / selectLyricsSource`；
   只在歌词视图打开时发起解析，切歌时若打开则重载。
 - 导入：`ActivityResultContracts.OpenDocument` 取 `text/plain`，读文本后交给 ViewModel。
-- 设置：`EngineSettings.lyricsOnline` / `lyricsBili`，`SettingsStore` 持久化，
-  `SettingsSheet` 加两行开关。
+- 设置：`EngineSettings.lyricsOnline`（三家在线来源总开关）/ `lyricsBili` / `lyricsNetease` /
+  `lyricsQq`，`SettingsStore` 持久化，`SettingsSheet` 的「歌词」分区提供四个开关；任一开关
+  改动后若歌词视图正打开会按新设置重新解析。
 - 演示模式（`DEMO0001..3`）显示与网页一致的演示歌词。
 
 ## 隐私与安全
 
 - 三家在线来源都只收到清洗后的歌名、歌手文本；**不发 bvid、不发用户 id / 账号信息、
   不发 B 站 Cookie**。
-- 在线来源使用独立的 HTTP 客户端（网页版服务端与安卓各一个），绝不与 B 站客户端共用。
+- 在线来源使用独立的 HTTP 客户端（安卓端 LRCLIB 一个、网易云 / QQ 共用另一个），绝不与
+  B 站客户端共用；网易云 / QQ 的 id 校验同样在客户端侧完成（`LyricsProviderIds`）。
 - LRCLIB：不发 Cookie、不发 Referer；User-Agent 为
   `BiliMuse/<VERSION> (https://github.com/Jackiechen259/bilimuse)`。
 - 网易云音乐：固定 `Referer: https://music.163.com/` 与 `Cookie: os=pc`（缺少后者会
@@ -510,6 +532,20 @@ TV 布局、改动 BTR 与音轨选择。
   `/use` 错误 source、`/sources` 六个来源项与 matched、导入超限、删除、偏移 clamp、
   `offset_mode` 往返、`lyrics_netease` / `lyrics_qq` 设置往返。
 
+安卓端另有（纯 JVM，见 `LyricsProvidersTest` / `LyricsModelsTest` / `LyricsRepositoryTest`）：
+
+- provider 解析：网易云搜索结果（毫秒转秒、多歌手 `/` 拼接）、密文 / `nolyric` / `uncollected` /
+  空歌词 → 未命中；QQ musicu 搜索（`mid`、`interval` 秒、多歌手）、base64 歌词解码、非法
+  base64 / 空歌词 → 降级；非法 id 拒绝、超 4 MB 响应体拒绝、请求头 / Referer 校验。
+- 跨来源：三家合并后按统一分数排序、同分时 LRCLIB > 网易云 > QQ；搜索面板每来源 5 条 /
+  总计 15 条、单来源 6 秒预算、慢来源只丢自己；在线阶段整轮 7 秒、候选歌词单条 3 秒。
+- id / pin：候选、matched、pin 全为字符串；`lrclib` 数字 id 转字符串后仍能按 pin 解析；
+  在线来源 pin 必须带候选且来源一致；关闭对应设置后 pin 与缓存都被跳过。
+- 偏好迁移与版本：v1 数字 `pinId` 迁移成字符串并可解析；`PREFS_VERSION = 2`、
+  `CACHE_VERSION = 3`，版本不符的数据直接丢弃。
+- 阶梯 / 换源：本地优先、人工字幕、在线并行、AI 兜底；换源菜单六个来源项与 per-source
+  `matched`；5 分钟快照复用。
+
 ## 已实现文件索引
 
 服务端：
@@ -539,22 +575,28 @@ TV 布局、改动 BTR 与音轨选择。
 
 安卓：
 
-> 网易云 / QQ 两个来源由独立的安卓计划实现，行为、常量与文案以本文为准。
+> 网易云 / QQ 两个来源已在安卓端实现，行为、常量与文案与网页 / 桌面一致。
 
 - `data/LyricsModels.kt`：`LyricsLine` / `LyricsResult` / `LyricsMeta` / `LyricsMatched` /
   `LyricsAvailable` / `LyricsCandidate` / `LyricsSourceOption` / `LyricsPrefs`；
 - `data/LyricsLrc.kt`：LRC 解析与编码回退；
 - `data/LyricsMatch.kt`：标题清洗、候选、查询计划、打分与硬过滤；
 - `data/LyricsOffset.kt`：自动偏移校准纯函数（与 Python 同一套常量）；
-- `data/LyricsRepository.kt`：来源阶梯、本地文件、缓存、并行 LRCLIB、B 站字幕、校准与偏好；
-- `ui/LyricsPanel.kt`：`LyricsPanel` 及工具行 / 列表 / 空态 / 回到当前；
+- `data/LyricsProviders.kt`：`ProviderTrack` / `LyricsProvider` / `NeteaseProvider` /
+  `QQMusicProvider` / `providerKeywords` / `LyricsProviderIds`（id 校验）；网易云 / QQ 独立
+  客户端，4 MB 响应体上限、6 秒超时、QQ 歌词 base64 解码；
+- `data/LyricsRepository.kt`：来源阶梯、本地文件、缓存、并行 LRCLIB、B 站字幕、跨来源择优、
+  per-source pin、校准与偏好；
+- `ui/LyricsPanel.kt`：`LyricsPanel` 及工具行 / 列表 / 空态 / 回到当前 / 换源与搜索对话框；
 - `MainViewModel.kt`：`LyricsUiState`、`lyrics: StateFlow<LyricsUiState>`，以及
   `toggleLyrics` / `openLyrics` / `closeLyrics` / `reloadLyrics` / `setLyricsOffset` /
-  `importLyrics` / `setLyricsOnline` / `setLyricsBili`。
+  `importLyrics` / `searchLyrics` / `useLyricsCandidate` / `selectLyricsSource` /
+  `setLyricsOnline` / `setLyricsBili` / `setLyricsNetease` / `setLyricsQq`。
 
 测试：
 
 - `tests/test_lyrics.py`、`tests/test_lyrics_api.py`、`tests/test_lyrics_offset.py`、
   `tests/test_lyrics_providers.py`（网易云 / QQ 客户端与跨来源编排）；
 - `android/app/src/test/kotlin/com/bilimuse/app/data/LyricsLrcTest.kt`、
-  `LyricsMatchTest.kt`、`LyricsOffsetTest.kt`、`LyricsRepositoryTest.kt`。
+  `LyricsMatchTest.kt`、`LyricsOffsetTest.kt`、`LyricsModelsTest.kt`、
+  `LyricsProvidersTest.kt`、`LyricsRepositoryTest.kt`。

@@ -939,7 +939,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.setMotionEnabled(enabled)
     }
 
-    /** 在线匹配歌词（LRCLIB）开关；改动后若歌词正开着，按新设置重新解析一次。 */
+    /** 在线匹配歌词（LRCLIB / 网易云 / QQ）总开关；改动后若歌词正开着，按新设置重新解析一次。 */
     fun setLyricsOnline(enabled: Boolean) {
         if (settingsStore.settings.value.lyricsOnline == enabled) return
         settingsStore.setLyricsOnline(enabled)

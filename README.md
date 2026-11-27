@@ -113,6 +113,10 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
 **手机验证码**：后两种需要 B 站极验，App 内嵌 B 站官方登录页完成验证，成功后只把
 登录 cookie 换进原生会话，密码不经过 App 代码。
 
+歌词与网页 / 桌面一致：本地 LRC → B 站人工字幕 → 在线并行择优（LRCLIB / 网易云音乐 /
+QQ 音乐）→ B 站 AI 字幕；安卓端同样支持在线搜索、按来源锁定 / 换源与偏移校准，设置里
+可分别关闭三家在线来源。
+
 ![安卓版播放界面](assets/android.png)
 
 ```bash
@@ -220,7 +224,7 @@ bilimuse/
 │   │   ├── data/       # WBI 签名、B 站 API、登录态、演示 CDN、自动更新
 │   │   ├── player/     # MediaLibraryService / MediaController / DataSource
 │   │   └── ui/         # Compose 界面
-│   └── app/src/test/   # 114 个 JVM 测试
+│   └── app/src/test/   # 171 个 JVM 测试
 ├── scripts/            # 基准脚本 + 边车打包 / 图标生成
 ├── tests/              # 测试：引擎正确性、限速场景提速、断流恢复、Range、启动器、歌词
 └── docs/               # DESIGN.md / ARCHITECTURE.md / DESKTOP.md / PLAYBACK.md / ANDROID.md / LYRICS.md
@@ -265,7 +269,7 @@ bilimuse/
 cd desktop/src-tauri && cargo test --release login
 ```
 
-安卓版的引擎、WBI 签名、演示 CDN、音轨选择、Android Auto 媒体 ID、自动更新、播放队列展示、随机顺序展开和歌词解析与匹配另有 142 个纯 JVM 测试（不需要模拟器）：
+安卓版的引擎、WBI 签名、演示 CDN、音轨选择、Android Auto 媒体 ID、自动更新、播放队列展示、随机顺序展开和歌词解析与匹配另有 171 个纯 JVM 测试（不需要模拟器）：
 
 ```bash
 cd android && ./gradlew :app:testDebugUnitTest

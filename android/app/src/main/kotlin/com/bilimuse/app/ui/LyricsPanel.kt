@@ -500,7 +500,7 @@ private fun LyricsSourceSheet(
             } else {
                 SourceOptionRow(
                     label = "自动匹配",
-                    description = "按本地 → 人工字幕 → LRCLIB → AI 字幕的顺序",
+                    description = "按本地 → 人工字幕 → 在线并行择优（LRCLIB / 网易云 / QQ）→ AI 字幕",
                     available = true,
                     current = currentSource.isBlank(),
                     onClick = {
