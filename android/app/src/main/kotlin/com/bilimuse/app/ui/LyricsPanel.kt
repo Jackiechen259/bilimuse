@@ -729,9 +729,13 @@ private fun SearchCandidateRow(candidate: LyricsCandidate, onClick: () -> Unit) 
         }
         Spacer(Modifier.width(8.dp))
         InfoChip(
-            text = if (candidate.synced) "同步" else "静态",
-            color = if (candidate.synced) BiliText2 else BiliMuted,
+            text = sourceLabel(candidate.source),
+            color = BiliMuted,
         )
+        if (candidate.synced) {
+            Spacer(Modifier.width(6.dp))
+            InfoChip(text = "同步", color = BiliText2)
+        }
     }
 }
 
@@ -740,6 +744,8 @@ private fun sourceLabel(source: String): String = when (source) {
     "local" -> "本地歌词"
     "bili" -> "B 站字幕"
     "lrclib" -> "LRCLIB"
+    "netease" -> "网易云音乐"
+    "qq" -> "QQ 音乐"
     "demo" -> "演示歌词"
     else -> "自动"
 }
@@ -754,6 +760,12 @@ private fun sourceOptionDescription(option: LyricsSourceOption): String = when (
     }
     "lrclib" -> if (option.available) {
         option.matched?.let { "${it.track} · ${it.artist}".trim() } ?: "已匹配到条目"
+    } else {
+        "没有匹配到，可在「搜索」里手动选"
+    }
+    "netease", "qq" -> if (option.available) {
+        option.matched?.let { listOf(it.track, it.artist).filter(String::isNotBlank).joinToString(" · ") }
+            ?: "已匹配到条目"
     } else {
         "没有匹配到，可在「搜索」里手动选"
     }

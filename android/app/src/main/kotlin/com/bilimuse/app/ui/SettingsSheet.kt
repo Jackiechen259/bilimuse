@@ -75,6 +75,8 @@ fun SettingsSheet(
     onMotionEnabled: (Boolean) -> Unit,
     onLyricsOnline: (Boolean) -> Unit,
     onLyricsBili: (Boolean) -> Unit,
+    onLyricsNetease: (Boolean) -> Unit,
+    onLyricsQq: (Boolean) -> Unit,
     onAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenUpdate: () -> Unit,
@@ -223,9 +225,25 @@ fun SettingsSheet(
 
             SettingSwitch(
                 title = "在线匹配歌词",
-                description = "通过 LRCLIB 匹配带时间轴的歌词；关闭后只用本地歌词",
+                description = "通过 LRCLIB / 网易云音乐 / QQ 音乐匹配带时间轴的歌词；关闭后只用本地歌词",
                 checked = settings.lyricsOnline,
                 onCheckedChange = onLyricsOnline,
+            )
+
+            Spacer(Modifier.height(8.dp))
+            SettingSwitch(
+                title = "网易云音乐",
+                description = "作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手",
+                checked = settings.lyricsNetease,
+                onCheckedChange = onLyricsNetease,
+            )
+
+            Spacer(Modifier.height(8.dp))
+            SettingSwitch(
+                title = "QQ 音乐",
+                description = "作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手",
+                checked = settings.lyricsQq,
+                onCheckedChange = onLyricsQq,
             )
 
             Spacer(Modifier.height(8.dp))
