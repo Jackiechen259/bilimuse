@@ -9,9 +9,11 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.util.Base64
 
 class LyricsProvidersTest {
@@ -115,6 +117,61 @@ class LyricsProvidersTest {
                 ProviderTrack(source = "qq", id = "001HGu5r2X2t6f", track = "夜航星"),
             ),
         )
+    }
+
+    @Test
+    fun oversizedChunkedResponseIsRejected() {
+        // 分块响应没有 Content-Length，必须靠预读上限拦截。
+        val oversized = "a".repeat(4 * 1024 * 1024 + 1)
+        respond { MockResponse().setChunkedBody(oversized, 64 * 1024) }
+        val thrown = assertThrows(IOException::class.java) {
+            runBlocking {
+                NeteaseProvider(client(), base()).search("夜航星")
+            }
+        }
+        assertEquals("too large", thrown.message)
+    }
+
+    @Test
+    fun malformedJsonIsRejectedAsIoException() {
+        respond { MockResponse().setBody("{not json") }
+        val thrown = assertThrows(IOException::class.java) {
+            runBlocking {
+                NeteaseProvider(client(), base()).search("夜航星")
+            }
+        }
+        assertEquals("invalid json", thrown.message)
+    }
+
+    @Test
+    fun qqInvalidBase64IsRejectedAsIoException() {
+        respond {
+            MockResponse().setBody("""{"req":{"code":0,"data":{"lyric":"@@not-base64@@"}}}""")
+        }
+        assertThrows(IOException::class.java) {
+            runBlocking {
+                QQMusicProvider(client(), base()).lyric(
+                    ProviderTrack(source = "qq", id = "001HGu5r2X2t6f", track = "夜航星"),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun qqLyricRequestCarriesRefererAndPayload() = runBlocking {
+        val encoded = Base64.getEncoder()
+            .encodeToString("[00:01.00]夜航星".toByteArray(Charsets.UTF_8))
+        respond {
+            MockResponse().setBody("""{"req":{"code":0,"data":{"lyric":"$encoded"}}}""")
+        }
+        QQMusicProvider(client(), base()).lyric(
+            ProviderTrack(source = "qq", id = "001HGu5r2X2t6f", track = "夜航星"),
+        )
+        val request = server.takeRequest()
+        assertEquals("https://y.qq.com/", request.getHeader("Referer"))
+        val body = request.body.readUtf8()
+        assertTrue(body.contains("\"songMid\""))
+        assertTrue(body.contains("\"format\""))
     }
 
     @Test

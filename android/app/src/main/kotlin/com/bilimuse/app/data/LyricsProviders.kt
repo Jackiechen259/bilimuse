@@ -2,6 +2,7 @@ package com.bilimuse.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -99,10 +100,17 @@ private class ProviderHttp(
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("empty body")
             if (body.contentLength() > MAX_PROVIDER_BYTES) throw IOException("too large")
-            val text = body.source().apply {
-                request(MAX_PROVIDER_BYTES + 1)
-            }.readUtf8()
-            providerJson.parseToJsonElement(text)
+            // 分块或 gzip 响应没有 Content-Length，只能按上限预读，
+            // 避免 readUtf8() 把无界响应体整个读进内存。
+            val source = body.source()
+            source.request(MAX_PROVIDER_BYTES + 1)
+            if (source.buffer.size > MAX_PROVIDER_BYTES) throw IOException("too large")
+            val text = source.buffer.readUtf8()
+            try {
+                providerJson.parseToJsonElement(text)
+            } catch (e: SerializationException) {
+                throw IOException("invalid json", e)
+            }
         }
     }
 }
