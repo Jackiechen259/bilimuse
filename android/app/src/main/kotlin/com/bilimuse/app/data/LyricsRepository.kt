@@ -186,7 +186,7 @@ class LyricsRepository(
                     ?: return@runCatching
                 val (record, _) = found
                 lrclibMatched = LyricsMatched(
-                    id = record.id,
+                    id = record.id.toString(),
                     track = record.track,
                     artist = record.artist,
                     duration = record.duration,
@@ -289,7 +289,7 @@ class LyricsRepository(
                         null
                     }
                     val (calibrated, updated) = calibrate(bvid, base, prefs, record, subtitle)
-                    val pinned = updated.copy(pinSource = SOURCE_LRCLIB, pinId = id)
+                    val pinned = updated.copy(pinSource = SOURCE_LRCLIB, pinId = id.toString())
                     writePrefs(bvid, pinned)
                     val result = applyOffsetSource(calibrated, pinned)
                     saveCache(bvid, result)
@@ -388,7 +388,7 @@ class LyricsRepository(
         if (next == SOURCE_LRCLIB && pinId == null) return
         val id = if (next == SOURCE_LRCLIB || next == SOURCE_BILI) pinId else null
         val prefs = readPrefs(bvid)
-        writePrefs(bvid, prefs.copy(pinSource = next, pinId = id))
+        writePrefs(bvid, prefs.copy(pinSource = next, pinId = id?.toString()))
     }
 
     // ---------------------------------------------------------------- 来源阶梯
@@ -550,7 +550,7 @@ class LyricsRepository(
             if (!settings.lyricsOnline) {
                 null
             } else {
-                val id = prefs.pinId
+                val id = prefs.pinId?.toLongOrNull()
                 if (id == null) {
                     null
                 } else {
@@ -665,7 +665,7 @@ class LyricsRepository(
         )
         val byId = records.associateBy { it.id }
         return ranked.mapNotNull { (candidate, score) ->
-            byId[candidate.id]?.let { it to score }
+            byId[candidate.id.toLongOrNull()]?.let { it to score }
         }
     }
 
@@ -846,7 +846,7 @@ class LyricsRepository(
         lines = parsed.lines,
         meta = LyricsMeta(
             matched = LyricsMatched(
-                id = record.id,
+                id = record.id.toString(),
                 track = record.track,
                 artist = record.artist,
                 duration = record.duration,
@@ -1080,15 +1080,20 @@ class LyricsRepository(
         if (!file.isFile) return LyricsPrefs(offsetMode = OFFSET_MODE_AUTO)
         return runCatching {
             val prefs = json.decodeFromString(LyricsPrefs.serializer(), file.readText(Charsets.UTF_8))
-            if (prefs.v != PREFS_VERSION) {
-                LyricsPrefs(offsetMode = OFFSET_MODE_AUTO)
-            } else {
-                // 旧文件没有 offsetMode：非零偏移按 manual 迁移，零偏移允许自动校准
-                val mode = when (prefs.offsetMode) {
-                    OFFSET_MODE_AUTO, OFFSET_MODE_MANUAL -> prefs.offsetMode
-                    else -> if (prefs.offsetMs != 0L) OFFSET_MODE_MANUAL else OFFSET_MODE_AUTO
+            when (prefs.v) {
+                1, 2 -> {
+                    // 旧文件没有 offsetMode：非零偏移按 manual 迁移，零偏移允许自动校准
+                    val mode = when (prefs.offsetMode) {
+                        OFFSET_MODE_AUTO, OFFSET_MODE_MANUAL -> prefs.offsetMode
+                        else -> if (prefs.offsetMs != 0L) OFFSET_MODE_MANUAL else OFFSET_MODE_AUTO
+                    }
+                    prefs.copy(
+                        offsetMs = clampOffset(prefs.offsetMs),
+                        offsetMode = mode,
+                        v = PREFS_VERSION,
+                    )
                 }
-                prefs.copy(offsetMs = clampOffset(prefs.offsetMs), offsetMode = mode)
+                else -> LyricsPrefs(offsetMode = OFFSET_MODE_AUTO)
             }
         }.getOrElse { LyricsPrefs(offsetMode = OFFSET_MODE_AUTO) }
     }
@@ -1210,7 +1215,8 @@ class LyricsRepository(
         val plainLyrics: String?,
     ) {
         fun toCandidate(): LyricsCandidate = LyricsCandidate(
-            id = id,
+            source = SOURCE_LRCLIB,
+            id = id.toString(),
             track = track,
             artist = artist,
             album = album,
@@ -1302,7 +1308,7 @@ class LyricsRepository(
 // ---------------------------------------------------------------- 文件级常量
 
 private const val CACHE_VERSION = 2
-private const val PREFS_VERSION = 1
+private const val PREFS_VERSION = 2
 private const val OK_CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
 private const val NONE_CACHE_TTL_MS = 6L * 60 * 60 * 1000
 private const val MIN_AI_LINES = 4

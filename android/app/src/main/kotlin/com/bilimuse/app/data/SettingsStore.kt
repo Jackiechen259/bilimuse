@@ -23,6 +23,8 @@ class SettingsStore(context: Context) {
             .putStringSet(KEY_HIDDEN_FOLDERS, next.hiddenFolderIds.map { it.toString() }.toSet())
             .putBoolean(KEY_LYRICS_ONLINE, next.lyricsOnline)
             .putBoolean(KEY_LYRICS_BILI, next.lyricsBili)
+            .putBoolean(KEY_LYRICS_NETEASE, next.lyricsNetease)
+            .putBoolean(KEY_LYRICS_QQ, next.lyricsQq)
             .apply()
         _settings.value = next
         return next
@@ -55,6 +57,14 @@ class SettingsStore(context: Context) {
     fun setLyricsBili(enabled: Boolean): EngineSettings =
         update { it.copy(lyricsBili = enabled) }
 
+    /** 允许查询网易云音乐。 */
+    fun setLyricsNetease(enabled: Boolean): EngineSettings =
+        update { it.copy(lyricsNetease = enabled) }
+
+    /** 允许查询 QQ 音乐。 */
+    fun setLyricsQq(enabled: Boolean): EngineSettings =
+        update { it.copy(lyricsQq = enabled) }
+
     fun setFolderHidden(folderId: Long, hidden: Boolean): EngineSettings = update { settings ->
         if (hidden) {
             settings.copy(hiddenFolderIds = settings.hiddenFolderIds + folderId)
@@ -83,6 +93,8 @@ class SettingsStore(context: Context) {
             .toSet(),
         lyricsOnline = prefs.getBoolean(KEY_LYRICS_ONLINE, true),
         lyricsBili = prefs.getBoolean(KEY_LYRICS_BILI, true),
+        lyricsNetease = prefs.getBoolean(KEY_LYRICS_NETEASE, true),
+        lyricsQq = prefs.getBoolean(KEY_LYRICS_QQ, true),
     ).clamp()
 
     private companion object {
@@ -97,5 +109,7 @@ class SettingsStore(context: Context) {
         const val KEY_HIDDEN_FOLDERS = "hidden_folders"
         const val KEY_LYRICS_ONLINE = "lyrics_online"
         const val KEY_LYRICS_BILI = "lyrics_bili"
+        const val KEY_LYRICS_NETEASE = "lyrics_netease"
+        const val KEY_LYRICS_QQ = "lyrics_qq"
     }
 }

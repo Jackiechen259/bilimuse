@@ -103,6 +103,10 @@ data class EngineSettings(
     val lyricsOnline: Boolean = true,
     /** 允许读取 B 站字幕（人工与 AI 转写）。 */
     val lyricsBili: Boolean = true,
+    /** 允许查询网易云音乐（在线总开关仍由 lyricsOnline 控制）。 */
+    val lyricsNetease: Boolean = true,
+    /** 允许查询 QQ 音乐。 */
+    val lyricsQq: Boolean = true,
 ) {
     fun clamp(): EngineSettings = copy(
         concurrency = concurrency.coerceIn(1, 64),

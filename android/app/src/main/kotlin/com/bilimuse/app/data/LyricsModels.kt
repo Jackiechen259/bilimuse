@@ -66,7 +66,8 @@ data class LyricsMeta(
 /** 匹配信息：选错歌时用户要能看出并自己改。 */
 @Serializable
 data class LyricsMatched(
-    val id: Long = 0L,
+    val source: String = "",
+    val id: String = "",
     val track: String = "",
     val artist: String = "",
     val duration: Int = 0,
@@ -79,12 +80,15 @@ data class LyricsAvailable(
     /** B 站字幕类型：空串表示不可用，`manual` 人工，`ai` AI 转写。 */
     val bili: String = "",
     val lrclib: Boolean = false,
+    val netease: Boolean = false,
+    val qq: Boolean = false,
 )
 
-/** LRCLIB 候选（搜索结果 / 换源菜单用）。 */
+/** 候选（搜索结果 / 换源菜单用）。 */
 @Serializable
 data class LyricsCandidate(
-    val id: Long = 0L,
+    val source: String = "",
+    val id: String = "",
     val track: String = "",
     val artist: String = "",
     val album: String = "",
@@ -116,10 +120,14 @@ data class LyricsPrefs(
     val offsetMs: Long = 0L,
     /** `auto` 系统可覆盖；`manual` 用户手动值。空串表示旧文件，读取时迁移。 */
     val offsetMode: String = "",
-    /** `local` / `bili` / `lrclib` / `demo`，null 表示未锁定。 */
+    /** `local` / `bili` / `lrclib` / `netease` / `qq` / `demo`，null 表示未锁定。 */
     val pinSource: String? = null,
-    /** 锁定到某条 LRCLIB 候选时使用。 */
-    val pinId: Long? = null,
-    /** 偏好文件结构版本；未来不兼容时直接丢弃。 */
-    val v: Int = 1,
+    @Serializable(with = FlexibleStringSerializer::class)
+    val pinId: String? = null,
+    /** pin 候选的展示信息；旧偏好没有时为空。 */
+    val pinTrack: String = "",
+    val pinArtist: String = "",
+    val pinDuration: Int = 0,
+    /** 偏好文件结构版本；v1 的数字 pinId 会迁移成字符串。 */
+    val v: Int = 2,
 )

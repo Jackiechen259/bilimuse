@@ -107,7 +107,7 @@ class LyricsMatchTest {
         assertEquals(1.0, LyricsMatch.durationScore(0, 0), 1e-6)
 
         val candidate = LyricsCandidate(
-            id = 1,
+            id = "1",
             track = "夜航星",
             artist = "不才",
             album = "",
@@ -124,7 +124,7 @@ class LyricsMatchTest {
     @Test
     fun weightedScoreAndAcceptanceBoundary() {
         val candidate = LyricsCandidate(
-            id = 1,
+            id = "1",
             track = "夜航星",
             artist = "不才",
             album = "",
@@ -165,15 +165,15 @@ class LyricsMatchTest {
     fun bestExcludesInstrumentalAndPrefersClosestDuration() {
         val candidates = listOf(
             LyricsCandidate(
-                id = 1, track = "夜航星", artist = "不才", album = "",
+                id = "1", track = "夜航星", artist = "不才", album = "",
                 duration = 304, instrumental = true, synced = true,
             ),
             LyricsCandidate(
-                id = 2, track = "夜航星", artist = "不才", album = "",
+                id = "2", track = "夜航星", artist = "不才", album = "",
                 duration = 304, instrumental = false, synced = true,
             ),
             LyricsCandidate(
-                id = 3, track = "夜航星", artist = "不才", album = "",
+                id = "3", track = "夜航星", artist = "不才", album = "",
                 duration = 305, instrumental = false, synced = true,
             ),
         )
@@ -183,7 +183,7 @@ class LyricsMatchTest {
             upper = "",
             videoDurationSec = 305,
         )!!
-        assertEquals(3, best.id)
+        assertEquals("3", best.id)
 
         assertNull(
             LyricsMatch.best(
@@ -198,23 +198,23 @@ class LyricsMatchTest {
     @Test
     fun rankSkipsRecordsWithoutLyrics() {
         val withoutLyrics = LyricsCandidate(
-            id = 1, track = "夜航星", artist = "不才", album = "",
+            id = "1", track = "夜航星", artist = "不才", album = "",
             duration = 304, instrumental = false, synced = false, hasLyrics = false,
         )
-        val withLyrics = withoutLyrics.copy(id = 2, hasLyrics = true)
+        val withLyrics = withoutLyrics.copy(id = "2", hasLyrics = true)
         val ranked = LyricsMatch.rank(
             listOf(withoutLyrics, withLyrics),
             listOf(LyricsMatch.Query("夜航星", "不才")),
             "",
             304,
         )
-        assertEquals(listOf(2L), ranked.map { it.first.id })
+        assertEquals(listOf("2"), ranked.map { it.first.id })
     }
 
     @Test
     fun rankRejectsArtistConflictAndDurationFarApart() {
         val conflict = LyricsCandidate(
-            id = 1, track = "夜航星", artist = "周杰伦", album = "",
+            id = "1", track = "夜航星", artist = "周杰伦", album = "",
             duration = 304, instrumental = false, synced = true, hasLyrics = true,
         )
         assertTrue(
@@ -225,7 +225,7 @@ class LyricsMatchTest {
                 304,
             ).isEmpty(),
         )
-        val farApart = conflict.copy(id = 2, artist = "不才", duration = 304 + 46)
+        val farApart = conflict.copy(id = "2", artist = "不才", duration = 304 + 46)
         assertTrue(
             LyricsMatch.rank(
                 listOf(farApart),
@@ -234,9 +234,9 @@ class LyricsMatchTest {
                 304,
             ).isEmpty(),
         )
-        val boundary = farApart.copy(id = 3, duration = 304 + 45)
+        val boundary = farApart.copy(id = "3", duration = 304 + 45)
         assertEquals(
-            listOf(3L),
+            listOf("3"),
             LyricsMatch.rank(
                 listOf(boundary),
                 listOf(LyricsMatch.Query("夜航星", "不才")),
@@ -249,18 +249,18 @@ class LyricsMatchTest {
     @Test
     fun rankRejectsInstrumentalTitleAndPrefersSyncedOnTie() {
         val karaoke = LyricsCandidate(
-            id = 1, track = "夜航星 (伴奏)", artist = "不才", album = "",
+            id = "1", track = "夜航星 (伴奏)", artist = "不才", album = "",
             duration = 304, instrumental = false, synced = true, hasLyrics = true,
         )
-        val plain = karaoke.copy(id = 2, track = "夜航星", synced = false)
-        val synced = plain.copy(id = 3, synced = true)
+        val plain = karaoke.copy(id = "2", track = "夜航星", synced = false)
+        val synced = plain.copy(id = "3", synced = true)
         val ranked = LyricsMatch.rank(
             listOf(karaoke, plain, synced),
             listOf(LyricsMatch.Query("夜航星", "不才")),
             "",
             304,
         )
-        assertEquals(listOf(3L, 2L), ranked.map { it.first.id })
+        assertEquals(listOf("3", "2"), ranked.map { it.first.id })
     }
 
     @Test

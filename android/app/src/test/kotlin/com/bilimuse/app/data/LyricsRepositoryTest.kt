@@ -79,7 +79,7 @@ class LyricsRepositoryTest {
         assertEquals(2, result.lines.size)
         assertEquals(12_000L, result.lines[0].timeMs)
         assertEquals("执念的鱼", result.lines[0].text)
-        assertEquals(31664182L, result.meta.matched?.id)
+        assertEquals("31664182", result.meta.matched?.id)
         assertEquals("夜航星", result.meta.matched?.track)
         assertFalse(result.meta.cached)
 
@@ -108,7 +108,7 @@ class LyricsRepositoryTest {
         respond { json(records) }
         val candidates = runBlocking { repository().search("夜航星 不才") }
         assertEquals(10, candidates.size)
-        assertEquals(1L, candidates[0].id)
+        assertEquals("1", candidates[0].id)
         assertEquals("夜航星", candidates[0].track)
         assertEquals("不才", candidates[0].artist)
         assertEquals(304, candidates[0].duration)
@@ -141,12 +141,12 @@ class LyricsRepositoryTest {
         val used = runBlocking { repo.useCandidate(bvid, 42L) }
         assertEquals("ok", used.status)
         assertEquals("lrclib", used.source)
-        assertEquals(42L, used.meta.matched?.id)
+        assertEquals("42", used.meta.matched?.id)
 
         // refresh=true 绕过缓存，走 pin（按 id 取），而不是重新搜索。
         val pinned = runBlocking { repo.resolve(bvid, "随便什么标题", "某UP", 0, refresh = true) }
         assertEquals("ok", pinned.status)
-        assertEquals(42L, pinned.meta.matched?.id)
+        assertEquals("42", pinned.meta.matched?.id)
         val paths = (1..server.requestCount).map { server.takeRequest().requestUrl!!.encodedPath }
         assertEquals(listOf("/api/get/42", "/api/get/42"), paths)
     }
@@ -159,7 +159,7 @@ class LyricsRepositoryTest {
 
         // 先走自动阶梯，缓存一份普通搜索命中的 LRCLIB 结果。
         val cached = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
-        assertEquals(31_664_182L, cached.meta.matched?.id)
+        assertEquals("31664182", cached.meta.matched?.id)
         drainPaths()
 
         // 用户锁定另一条候选后，缓存不能遮蔽 pin：必须真的去取锁定的 id。
@@ -172,7 +172,7 @@ class LyricsRepositoryTest {
         }
         val pinned = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
         assertEquals("ok", pinned.status)
-        assertEquals(42L, pinned.meta.matched?.id)
+        assertEquals("42", pinned.meta.matched?.id)
         assertTrue("有 pin 时必须请求锁定的 id", drainPaths().contains("/api/get/42"))
     }
 
@@ -206,7 +206,7 @@ class LyricsRepositoryTest {
         }
         val retried = runBlocking { repo.resolve(pinnedBvid, "夜航星 - 不才", "不才", 304) }
         assertEquals("ok", retried.status)
-        assertEquals(42L, retried.meta.matched?.id)
+        assertEquals("42", retried.meta.matched?.id)
         assertTrue("第二次 resolve 必须再次请求该 id", drainPaths().contains("/api/get/42"))
     }
 

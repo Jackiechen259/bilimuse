@@ -1072,7 +1072,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val token = beginLyricsLoad()
         lyricsJob = viewModelScope.launch {
             val result = try {
-                lyricsRepository.useCandidate(bvid, candidate.id)
+                candidate.id.toLongOrNull()?.let { lyricsRepository.useCandidate(bvid, it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1100,7 +1100,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val result = try {
                 when (option.source) {
                     LyricsRepository.SOURCE_LRCLIB -> {
-                        val id = option.matched?.id
+                        val id = option.matched?.id?.toLongOrNull()
                         if (id != null) {
                             lyricsRepository.useCandidate(bvid, id)
                         } else {
