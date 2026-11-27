@@ -44,7 +44,9 @@ import kotlin.math.roundToLong
  *
  * 来源阶梯（第一个可用的胜出）：
  * ```
- * 本地 LRC → pin → B 站人工字幕 → LRCLIB（≥0.62 且 track≥0.7） → B 站 AI 字幕 → none
+ * 本地 LRC → pin → B 站人工字幕
+ *   → 在线并行择优（LRCLIB / 网易云 / QQ，按统一打分跨来源排序，≥0.62 且 track≥0.7）
+ *   → B 站 AI 字幕 → none
  * ```
  * 歌词永远不能影响播放：任何网络失败都只退化成空状态，不抛给调用方。
  *
@@ -56,6 +58,7 @@ import kotlin.math.roundToLong
  * @param lrclibClient LRCLIB 独立 HTTP 客户端（不发 Cookie / Referer）。
  * @param providers 在线歌词来源；空列表表示只用 LRCLIB（旧用例不访问真实网络）。
  * @param clock 缓存时间源（单测可拨快）。
+ * @param onlineSearchBudgetMs 在线搜索单来源预算；超时的来源按空结果处理（单测可缩短）。
  */
 class LyricsRepository(
     private val configDir: File,
@@ -69,6 +72,7 @@ class LyricsRepository(
         QQMusicProvider(),
     ),
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val onlineSearchBudgetMs: Long = ONLINE_SEARCH_BUDGET_MS,
 ) {
     constructor(
         context: Context,
@@ -772,7 +776,8 @@ class LyricsRepository(
 
     /**
      * 并行搜索 LRCLIB 与已启用的 provider，按统一打分跨来源排序；
-     * 默认再为前 [LYRIC_FETCH_TOP] 条拉取歌词（3 秒预算，超时保留已带歌词的命中）。
+     * 每个来源最多等 [onlineSearchBudgetMs]（超时按空结果处理），
+     * 默认再为前 [LYRIC_FETCH_TOP] 条各拉取歌词（单条 3 秒预算，超时只丢该条）。
      */
     private suspend fun findOnline(
         probe: Probe,
@@ -818,7 +823,13 @@ class LyricsRepository(
                     }
                 }
 
-            val lrclibHits = lrclibDeferred.await().map { (record, score) ->
+            val lrclibFound = withTimeoutOrNull(onlineSearchBudgetMs) { lrclibDeferred.await() }
+            if (lrclibFound == null) {
+                // 搜索预算耗尽：取消仍在等待的查询，按空结果继续，不拖住整次解析。
+                probe.timeout = true
+                lrclibDeferred.cancel()
+            }
+            val lrclibHits = lrclibFound.orEmpty().map { (record, score) ->
                 OnlineHit(
                     source = SOURCE_LRCLIB,
                     id = record.id.toString(),
@@ -833,8 +844,17 @@ class LyricsRepository(
                     synced = record.syncedLyrics != null,
                 )
             }
-            val providerTracks = providerDeferred.awaitAll().flatten()
-                .distinctBy { "${it.source}:${it.id}" }
+            val providerTracks = providerDeferred.flatMap { deferred ->
+                val found = withTimeoutOrNull(onlineSearchBudgetMs) { deferred.await() }
+                if (found == null) {
+                    // 单个来源超预算：取消它，但保留其它已完成来源的结果。
+                    probe.timeout = true
+                    deferred.cancel()
+                    emptyList()
+                } else {
+                    found
+                }
+            }.distinctBy { "${it.source}:${it.id}" }
             val providerHits = providerTracks.map { track ->
                 OnlineHit(
                     source = track.source,
@@ -865,18 +885,19 @@ class LyricsRepository(
                         .copy(score = score.total)
                 }
             }
-            val filled = withTimeoutOrNull(LYRIC_FETCH_BUDGET_MS) {
-                coroutineScope {
-                    top.map { (candidate, score) ->
-                        async(Dispatchers.IO) {
-                            val hit = byKey.getValue("${candidate.source}:${candidate.id}")
-                            val lyrics = if (hit.syncedLyrics != null || hit.plainLyrics != null) {
-                                hit.syncedLyrics
+            coroutineScope {
+                top.map { (candidate, score) ->
+                    async(Dispatchers.IO) {
+                        val hit = byKey.getValue("${candidate.source}:${candidate.id}")
+                        val lyrics = if (hit.syncedLyrics != null || hit.plainLyrics != null) {
+                            hit.syncedLyrics
+                        } else {
+                            val provider = providers.firstOrNull { it.source == hit.source }
+                            if (provider == null) {
+                                null
                             } else {
-                                val provider = providers.firstOrNull { it.source == hit.source }
-                                if (provider == null) {
-                                    null
-                                } else {
+                                // 每条候选独立预算：慢候选变 null，快候选仍保留已抓到的歌词。
+                                withTimeoutOrNull(LYRIC_FETCH_BUDGET_MS) {
                                     try {
                                         provider.lyric(hit.toTrack())
                                     } catch (e: CancellationException) {
@@ -886,14 +907,10 @@ class LyricsRepository(
                                     }
                                 }
                             }
-                            hit.copy(syncedLyrics = lyrics, score = score.total)
                         }
-                    }.awaitAll()
-                }
-            }
-            filled ?: top.map { (candidate, score) ->
-                byKey.getValue("${candidate.source}:${candidate.id}")
-                    .copy(score = score.total)
+                        hit.copy(syncedLyrics = lyrics, score = score.total)
+                    }
+                }.awaitAll()
             }
         }
     }

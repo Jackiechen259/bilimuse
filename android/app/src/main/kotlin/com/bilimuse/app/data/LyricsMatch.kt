@@ -3,7 +3,7 @@ package com.bilimuse.app.data
 import kotlin.math.abs
 
 /**
- * 标题清洗、候选生成与 LRCLIB 打分：纯 JVM，可在 JVM 单测里直接跑。
+ * 标题清洗、候选生成与在线候选打分：纯 JVM，可在 JVM 单测里直接跑。
  *
  * B 站标题是给人看的（`【纯享版】孤勇者 陈奕迅` 直接搜索会返回空数组），所以先按
  * `docs/LYRICS.md` 的规则清洗，再生成最多三个 `(track, artist)` 候选，最后按
@@ -253,8 +253,9 @@ object LyricsMatch {
     )
 
     /**
-     * 过滤并排序 LRCLIB 候选：排除器乐/伴奏、无歌词（[requireLyrics] 为 true 时）、
-     * 歌手冲突、时长差 > 45s；排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
+     * 过滤并排序在线候选（LRCLIB / 网易云 / QQ 用同一套打分跨来源排序）：排除器乐/伴奏、
+     * 无歌词（[requireLyrics] 为 true 时）、歌手冲突、时长差 > 45s；
+     * 排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
      *
      * 在线并行择优会传 `requireLyrics = false`：搜索结果可能还没带歌词，选中后再按 id 拉取。
      */

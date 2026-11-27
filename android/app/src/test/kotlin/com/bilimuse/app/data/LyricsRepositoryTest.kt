@@ -1,5 +1,6 @@
 package com.bilimuse.app.data
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -553,6 +554,28 @@ class LyricsRepositoryTest {
         assertTrue(result.meta.available.netease)
     }
 
+    @Test
+    fun slowProviderIsDroppedAfterOnlineSearchBudget() {
+        settings = EngineSettings(lyricsBili = false)
+        respond { request ->
+            if (request.requestUrl!!.encodedPath == "/api/search") {
+                json(JsonArray(listOf(recordJson())))
+            } else {
+                MockResponse().setResponseCode(404)
+            }
+        }
+        val slow = SlowProvider(searchDelayMs = 3_000L)
+        val repo = repository(providers = listOf(slow), onlineSearchBudgetMs = 250L)
+
+        val begin = System.nanoTime()
+        val result = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        val elapsedMs = (System.nanoTime() - begin) / 1_000_000
+
+        assertEquals("ok", result.status)
+        assertEquals("lrclib", result.source)
+        assertTrue("慢 provider 必须在搜索预算内被丢弃，实际 ${elapsedMs}ms", elapsedMs < 1_500)
+    }
+
     // ------------------------------------------------------------ 演示模式
 
     @Test
@@ -1041,6 +1064,7 @@ class LyricsRepositoryTest {
     private fun repository(
         lrclibClient: OkHttpClient = LyricsRepository.defaultLrclibClient(),
         providers: List<LyricsProvider> = emptyList(),
+        onlineSearchBudgetMs: Long = 7_000L,
     ): LyricsRepository = LyricsRepository(
         configDir = configDir,
         cacheDir = cacheDir,
@@ -1050,6 +1074,7 @@ class LyricsRepositoryTest {
         lrclibClient = lrclibClient,
         providers = providers,
         clock = { now },
+        onlineSearchBudgetMs = onlineSearchBudgetMs,
     )
 
     private fun testProviders(): List<LyricsProvider> {
@@ -1164,8 +1189,20 @@ class LyricsRepositoryTest {
         }
     }
 
-    private class FakeBili : LyricsBiliSource {
-        override var loggedIn: Boolean = true
+    /** 搜索故意变慢的 provider：用于验证在线搜索预算会截断单个来源。 */
+    private class SlowProvider(
+        override val source: String = LyricsRepository.SOURCE_NETEASE,
+        private val searchDelayMs: Long,
+    ) : LyricsProvider {
+        override suspend fun search(keyword: String): List<ProviderTrack> {
+            delay(searchDelayMs)
+            return emptyList()
+        }
+
+        override suspend fun lyric(track: ProviderTrack): String? = null
+    }
+
+    private class FakeBili : LyricsBiliSource {        override var loggedIn: Boolean = true
         var tracks: List<SubtitleTrack> = emptyList()
         var body: JsonObject = JsonObject(emptyMap())
         var pageDuration: Int = 0

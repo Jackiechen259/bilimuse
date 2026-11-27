@@ -264,6 +264,23 @@ class LyricsMatchTest {
     }
 
     @Test
+    fun rankBreaksTiesByNumericId() {
+        // 打分元数据完全一致时，数字 id 按数值排序（"2" 在 "10" 前），与 Python 一致。
+        val two = LyricsCandidate(
+            id = "2", track = "夜航星", artist = "不才", album = "",
+            duration = 304, instrumental = false, synced = true, hasLyrics = true,
+        )
+        val ten = two.copy(id = "10")
+        val ranked = LyricsMatch.rank(
+            listOf(ten, two),
+            listOf(LyricsMatch.Query("夜航星", "不才")),
+            "",
+            304,
+        )
+        assertEquals(listOf("2", "10"), ranked.map { it.first.id })
+    }
+
+    @Test
     fun queryPlanOrdersDedupesAndCaps() {
         val plan = LyricsMatch.queryPlan(
             listOf(
