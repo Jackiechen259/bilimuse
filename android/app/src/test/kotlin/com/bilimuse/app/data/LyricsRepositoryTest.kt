@@ -523,6 +523,36 @@ class LyricsRepositoryTest {
         assertEquals(0, fakeBili.totalCalls)
     }
 
+    // ------------------------------------------------------------ 在线并行择优
+
+    @Test
+    fun onlineMergePrefersHigherScoreAcrossProviders() {
+        settings = EngineSettings(lyricsBili = false)
+        respond { request ->
+            val path = request.requestUrl!!.encodedPath
+            when {
+                path == "/api/search" -> json(JsonArray(emptyList()))
+                path == "/api/search/get" -> MockResponse().setBody(
+                    """
+                    {"result":{"songs":[{"id":1910486894,"name":"夜航星","artists":[{"name":"不才"}],
+                    "album":{"name":"夜航星"},"duration":304000}]}}
+                    """.trimIndent(),
+                )
+                path == "/api/song/lyric" -> MockResponse().setBody(
+                    """{"lrc":{"lyric":"[00:12.00]执念的鱼\n[00:15.00]我"}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = repository(providers = testProviders())
+        val result = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertEquals("ok", result.status)
+        assertEquals("netease", result.source)
+        assertEquals("网易云音乐", result.sourceLabel)
+        assertEquals("1910486894", result.meta.matched?.id)
+        assertTrue(result.meta.available.netease)
+    }
+
     // ------------------------------------------------------------ 演示模式
 
     @Test
@@ -1010,6 +1040,7 @@ class LyricsRepositoryTest {
 
     private fun repository(
         lrclibClient: OkHttpClient = LyricsRepository.defaultLrclibClient(),
+        providers: List<LyricsProvider> = emptyList(),
     ): LyricsRepository = LyricsRepository(
         configDir = configDir,
         cacheDir = cacheDir,
@@ -1017,8 +1048,17 @@ class LyricsRepositoryTest {
         settingsProvider = { settings },
         lrclibBaseUrl = server.url("/").toString().trimEnd('/'),
         lrclibClient = lrclibClient,
+        providers = providers,
         clock = { now },
     )
+
+    private fun testProviders(): List<LyricsProvider> {
+        val base = server.url("/").toString().trimEnd('/')
+        return listOf(
+            NeteaseProvider(LyricsRepository.defaultLrclibClient(), base),
+            QQMusicProvider(LyricsRepository.defaultLrclibClient(), base),
+        )
+    }
 
     private fun drainRequests(): List<RecordedRequest> {
         val requests = ArrayList<RecordedRequest>()

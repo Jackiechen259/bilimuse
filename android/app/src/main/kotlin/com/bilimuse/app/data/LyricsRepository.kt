@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -53,6 +54,7 @@ import kotlin.math.roundToLong
  * @param settingsProvider 每次解析读取一次设置，关闭的来源直接跳过。
  * @param lrclibBaseUrl LRCLIB 根地址（单测指向 MockWebServer）。
  * @param lrclibClient LRCLIB 独立 HTTP 客户端（不发 Cookie / Referer）。
+ * @param providers 在线歌词来源；空列表表示只用 LRCLIB（旧用例不访问真实网络）。
  * @param clock 缓存时间源（单测可拨快）。
  */
 class LyricsRepository(
@@ -62,6 +64,10 @@ class LyricsRepository(
     private val settingsProvider: () -> EngineSettings = { EngineSettings() },
     private val lrclibBaseUrl: String = LRCLIB_BASE,
     private val lrclibClient: OkHttpClient = defaultLrclibClient(),
+    private val providers: List<LyricsProvider> = listOf(
+        NeteaseProvider(),
+        QQMusicProvider(),
+    ),
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     constructor(
@@ -186,6 +192,7 @@ class LyricsRepository(
                     ?: return@runCatching
                 val (record, _) = found
                 lrclibMatched = LyricsMatched(
+                    source = SOURCE_LRCLIB,
                     id = record.id.toString(),
                     track = record.track,
                     artist = record.artist,
@@ -460,7 +467,7 @@ class LyricsRepository(
             }
         }
 
-        // 4. LRCLIB：得分达标才用；AI 字幕与搜索并行预取，命中后用于自动校准。
+        // 4. 在线并行择优：LRCLIB / 网易云 / QQ；AI 字幕并行预取。
         if (settings.lyricsOnline) {
             val (ranked, subtitle) = coroutineScope {
                 val aiDeferred = if (settings.lyricsBili) {
@@ -469,7 +476,7 @@ class LyricsRepository(
                     null
                 }
                 val ranked = try {
-                    findLrclib(probe, title, upper, durationSec, refresh)
+                    findOnline(probe, title, upper, durationSec, settings, refresh)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -478,20 +485,24 @@ class LyricsRepository(
                 val subtitle = aiDeferred?.let { runCatching { it.await() }.getOrNull() }
                 ranked to subtitle
             }
-            for ((record, _) in ranked.take(3)) {
-                val base = lrclibResult(record, prefs.offsetMs) ?: continue
-                val (calibrated, updated) = calibrate(bvid, base, prefs, record, subtitle)
-                prefs = updated
-                val result = calibrated.copy(
-                    meta = calibrated.meta.copy(
-                        available = LyricsAvailable(
-                            local = false,
-                            bili = probe.biliKind,
-                            lrclib = true,
-                        ),
-                    ),
+            for (hit in ranked.take(LYRIC_FETCH_TOP)) {
+                val available = LyricsAvailable(
+                    local = false,
+                    bili = probe.biliKind,
+                    lrclib = hit.source == SOURCE_LRCLIB,
+                    netease = hit.source == SOURCE_NETEASE,
+                    qq = hit.source == SOURCE_QQ,
                 )
-                return cacheResult(bvid, prefs, applyOffsetSource(result, prefs))
+                val base = onlineResult(hit, prefs.offsetMs, available) ?: continue
+                val (calibrated, updated) = if (base.synced) {
+                    calibrate(
+                        bvid, base, prefs, hit.syncedLyrics, hit.plainLyrics, subtitle,
+                    )
+                } else {
+                    base to prefs
+                }
+                prefs = updated
+                return cacheResult(bvid, prefs, applyOffsetSource(calibrated, prefs))
             }
         }
 
@@ -663,9 +674,9 @@ class LyricsRepository(
             upper = upper,
             videoDurationSec = effectiveDuration,
         )
-        val byId = records.associateBy { it.id }
+        val byId = records.associateBy { it.id.toString() }
         return ranked.mapNotNull { (candidate, score) ->
-            byId[candidate.id.toLongOrNull()]?.let { it to score }
+            byId[candidate.id]?.let { it to score }
         }
     }
 
@@ -712,6 +723,179 @@ class LyricsRepository(
             }
         }
         return records
+    }
+
+    private val providerCacheLock = Any()
+    private val providerCache = LinkedHashMap<String, ProviderCacheEntry>()
+    private val providerInflight =
+        ConcurrentHashMap<String, Deferred<List<ProviderTrack>>>()
+
+    /** 单家 provider 单关键词搜索：内存缓存 + 同参数在途合并，正结果 1h、空结果 10min。 */
+    private suspend fun providerRecords(
+        provider: LyricsProvider,
+        keyword: String,
+        refresh: Boolean,
+    ): List<ProviderTrack> {
+        val key = "${provider.source}:$keyword"
+        if (!refresh) {
+            synchronized(providerCacheLock) {
+                val entry = providerCache[key]
+                if (entry != null) {
+                    if (entry.expiresAt > clock()) return entry.records
+                    providerCache.remove(key)
+                }
+            }
+        }
+        var task = providerInflight[key]
+        if (task == null) {
+            val created = searchScope.async { provider.search(keyword) }
+            val existing = providerInflight.putIfAbsent(key, created)
+            if (existing != null) {
+                created.cancel()
+                task = existing
+            } else {
+                created.invokeOnCompletion { providerInflight.remove(key, created) }
+                task = created
+            }
+        }
+        val records = task.await()
+        val ttl = if (records.isEmpty()) SEARCH_MISS_TTL_MS else SEARCH_TTL_MS
+        synchronized(providerCacheLock) {
+            providerCache[key] = ProviderCacheEntry(clock() + ttl, records)
+            while (providerCache.size > PROVIDER_CACHE_MAX) {
+                val oldest = providerCache.keys.firstOrNull() ?: break
+                providerCache.remove(oldest)
+            }
+        }
+        return records
+    }
+
+    /**
+     * 并行搜索 LRCLIB 与已启用的 provider，按统一打分跨来源排序；
+     * 默认再为前 [LYRIC_FETCH_TOP] 条拉取歌词（3 秒预算，超时保留已带歌词的命中）。
+     */
+    private suspend fun findOnline(
+        probe: Probe,
+        title: String,
+        upper: String,
+        durationSec: Int,
+        settings: EngineSettings,
+        refresh: Boolean = false,
+        fetchLyrics: Boolean = true,
+    ): List<OnlineHit> {
+        val queries = LyricsMatch.candidates(title, upper)
+        if (queries.isEmpty()) return emptyList()
+        val effectiveDuration = if (durationSec > 0) durationSec else probe.pageDurationSec
+        val keywords = providerKeywords(queries, LyricsMatch.cleanTitle(title))
+
+        return coroutineScope {
+            val lrclibDeferred = async(Dispatchers.IO) {
+                try {
+                    findLrclib(probe, title, upper, durationSec, refresh)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+            }
+            val providerDeferred = providers
+                .filter { providerEnabled(it.source, settings) }
+                .map { provider ->
+                    async(Dispatchers.IO) {
+                        keywords.flatMap { keyword ->
+                            try {
+                                providerRecords(provider, keyword, refresh)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: java.net.SocketTimeoutException) {
+                                probe.timeout = true
+                                emptyList()
+                            } catch (e: Exception) {
+                                probe.error = true
+                                emptyList()
+                            }
+                        }
+                    }
+                }
+
+            val lrclibHits = lrclibDeferred.await().map { (record, score) ->
+                OnlineHit(
+                    source = SOURCE_LRCLIB,
+                    id = record.id.toString(),
+                    track = record.track,
+                    artist = record.artist,
+                    album = record.album,
+                    duration = record.duration,
+                    instrumental = record.instrumental,
+                    syncedLyrics = record.syncedLyrics,
+                    plainLyrics = record.plainLyrics,
+                    score = score.total,
+                    synced = record.syncedLyrics != null,
+                )
+            }
+            val providerTracks = providerDeferred.awaitAll().flatten()
+                .distinctBy { "${it.source}:${it.id}" }
+            val providerHits = providerTracks.map { track ->
+                OnlineHit(
+                    source = track.source,
+                    id = track.id,
+                    track = track.track,
+                    artist = track.artist,
+                    album = track.album,
+                    duration = track.duration,
+                    instrumental = track.instrumental,
+                    syncedLyrics = track.syncedLyrics,
+                    plainLyrics = track.plainLyrics,
+                    score = 0.0,
+                    synced = track.syncedLyrics != null,
+                )
+            }
+            val byKey = (lrclibHits + providerHits).associateBy { "${it.source}:${it.id}" }
+            val ranked = LyricsMatch.rank(
+                candidates = byKey.values.map { it.toCandidate() },
+                queries = queries,
+                upper = upper,
+                videoDurationSec = effectiveDuration,
+                requireLyrics = false,
+            )
+            val top = ranked.take(LYRIC_FETCH_TOP)
+            if (!fetchLyrics) {
+                return@coroutineScope top.map { (candidate, score) ->
+                    byKey.getValue("${candidate.source}:${candidate.id}")
+                        .copy(score = score.total)
+                }
+            }
+            val filled = withTimeoutOrNull(LYRIC_FETCH_BUDGET_MS) {
+                coroutineScope {
+                    top.map { (candidate, score) ->
+                        async(Dispatchers.IO) {
+                            val hit = byKey.getValue("${candidate.source}:${candidate.id}")
+                            val lyrics = if (hit.syncedLyrics != null || hit.plainLyrics != null) {
+                                hit.syncedLyrics
+                            } else {
+                                val provider = providers.firstOrNull { it.source == hit.source }
+                                if (provider == null) {
+                                    null
+                                } else {
+                                    try {
+                                        provider.lyric(hit.toTrack())
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                }
+                            }
+                            hit.copy(syncedLyrics = lyrics, score = score.total)
+                        }
+                    }.awaitAll()
+                }
+            }
+            filled ?: top.map { (candidate, score) ->
+                byKey.getValue("${candidate.source}:${candidate.id}")
+                    .copy(score = score.total)
+            }
+        }
     }
 
     /** 同一 id 被多个查询返回时，优先保留真正带歌词的那一份（与 Python `_merge_record` 一致）。 */
@@ -846,6 +1030,7 @@ class LyricsRepository(
         lines = parsed.lines,
         meta = LyricsMeta(
             matched = LyricsMatched(
+                source = SOURCE_LRCLIB,
                 id = record.id.toString(),
                 track = record.track,
                 artist = record.artist,
@@ -854,6 +1039,39 @@ class LyricsRepository(
             available = LyricsAvailable(lrclib = true),
         ),
     )
+
+    /** 在线命中的统一结果构造：优先同步歌词，其次纯文本；都解析不出时返回 null。 */
+    private fun onlineResult(
+        hit: OnlineHit,
+        offsetMs: Long,
+        available: LyricsAvailable,
+    ): LyricsResult? {
+        val syncText = hit.syncedLyrics
+        val parsed = if (syncText != null) {
+            LyricsLrc.parse(syncText).takeIf { it.lines.isNotEmpty() }
+        } else {
+            null
+        } ?: hit.plainLyrics?.let { LyricsLrc.parse(it).takeIf { p -> p.lines.isNotEmpty() } }
+            ?: return null
+        return LyricsResult(
+            status = LyricsResult.STATUS_OK,
+            source = hit.source,
+            sourceLabel = labelFor(hit.source),
+            synced = parsed.synced,
+            offsetMs = offsetMs,
+            lines = parsed.lines,
+            meta = LyricsMeta(
+                matched = LyricsMatched(
+                    source = hit.source,
+                    id = hit.id,
+                    track = hit.track,
+                    artist = hit.artist,
+                    duration = hit.duration,
+                ),
+                available = available,
+            ),
+        )
+    }
 
     // ---------------------------------------------------------------- B 站字幕
 
@@ -1036,11 +1254,20 @@ class LyricsRepository(
         prefs: LyricsPrefs,
         record: LrclibRecord,
         subtitleLines: List<LyricsLine>?,
+    ): Pair<LyricsResult, LyricsPrefs> = calibrate(
+        bvid, result, prefs, record.syncedLyrics, record.plainLyrics, subtitleLines,
+    )
+
+    private fun calibrate(
+        bvid: String,
+        result: LyricsResult,
+        prefs: LyricsPrefs,
+        syncedLyrics: String?,
+        plainLyrics: String?,
+        subtitleLines: List<LyricsLine>?,
     ): Pair<LyricsResult, LyricsPrefs> {
         if (!result.synced || subtitleLines.isNullOrEmpty()) return result to prefs
-        val refLines = LyricsLrc.parse(
-            record.syncedLyrics ?: record.plainLyrics ?: "",
-        ).lines
+        val refLines = LyricsLrc.parse(syncedLyrics ?: plainLyrics ?: "").lines
         if (refLines.isEmpty()) return result to prefs
         val estimate = LyricsOffset.estimate(
             refLines.map { it.timeMs / 1000.0 to it.text },
@@ -1183,8 +1410,27 @@ class LyricsRepository(
         when (result.source) {
             SOURCE_LRCLIB -> settings.lyricsOnline
             SOURCE_BILI -> settings.lyricsBili
+            SOURCE_NETEASE -> settings.lyricsOnline && settings.lyricsNetease
+            SOURCE_QQ -> settings.lyricsOnline && settings.lyricsQq
             else -> true
         }
+
+    /** 来源是否由当前设置启用；LRCLIB 由在线总开关控制。 */
+    private fun providerEnabled(source: String, settings: EngineSettings): Boolean = when (source) {
+        SOURCE_NETEASE -> settings.lyricsOnline && settings.lyricsNetease
+        SOURCE_QQ -> settings.lyricsOnline && settings.lyricsQq
+        else -> false
+    }
+
+    private fun labelFor(source: String): String = when (source) {
+        SOURCE_LRCLIB -> LABEL_LRCLIB
+        SOURCE_NETEASE -> LABEL_NETEASE
+        SOURCE_QQ -> LABEL_QQ
+        SOURCE_BILI -> LABEL_BILI
+        SOURCE_LOCAL -> LABEL_LOCAL
+        SOURCE_DEMO -> LABEL_DEMO
+        else -> ""
+    }
 
     private fun clampOffset(offsetMs: Long): Long = offsetMs.coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
 
@@ -1227,6 +1473,45 @@ class LyricsRepository(
         )
     }
 
+    /** 在线并行择优的归一化命中（LRCLIB 与各 provider 共用）。 */
+    private data class OnlineHit(
+        val source: String,
+        val id: String,
+        val track: String,
+        val artist: String,
+        val album: String,
+        val duration: Int,
+        val instrumental: Boolean,
+        val syncedLyrics: String?,
+        val plainLyrics: String?,
+        val score: Double,
+        val synced: Boolean,
+    ) {
+        fun toCandidate(): LyricsCandidate = LyricsCandidate(
+            source = source,
+            id = id,
+            track = track,
+            artist = artist,
+            album = album,
+            duration = duration,
+            instrumental = instrumental,
+            synced = synced,
+            hasLyrics = syncedLyrics != null || plainLyrics != null,
+        )
+
+        fun toTrack(): ProviderTrack = ProviderTrack(
+            source = source,
+            id = id,
+            track = track,
+            artist = artist,
+            album = album,
+            duration = duration,
+            instrumental = instrumental,
+            syncedLyrics = syncedLyrics,
+            plainLyrics = plainLyrics,
+        )
+    }
+
     /** 抓取缓存文件：带结构版本与写入时间。 */
     @Serializable
     private data class LyricsCacheFile(
@@ -1238,6 +1523,11 @@ class LyricsRepository(
     private data class SearchCacheEntry(
         val expiresAt: Long,
         val records: List<LrclibRecord>,
+    )
+
+    private data class ProviderCacheEntry(
+        val expiresAt: Long,
+        val records: List<ProviderTrack>,
     )
 
     private data class BiliTracksEntry(
@@ -1276,10 +1566,15 @@ class LyricsRepository(
         const val SOURCE_BILI = "bili"
         const val SOURCE_LRCLIB = "lrclib"
         const val SOURCE_DEMO = "demo"
+        const val SOURCE_NETEASE = "netease"
+        const val SOURCE_QQ = "qq"
 
         /** 允许锁定的来源；local / demo 只锁来源，lrclib 需要候选 id。 */
         val PIN_SOURCES: Set<String> =
-            setOf(SOURCE_LOCAL, SOURCE_BILI, SOURCE_LRCLIB, SOURCE_DEMO)
+            setOf(
+                SOURCE_LOCAL, SOURCE_BILI, SOURCE_LRCLIB,
+                SOURCE_NETEASE, SOURCE_QQ, SOURCE_DEMO,
+            )
 
         const val LABEL_LOCAL = "本地歌词"
         const val LABEL_BILI = "B 站字幕"
@@ -1287,6 +1582,8 @@ class LyricsRepository(
         const val LABEL_BILI_AI = "B 站字幕（AI 转写）"
         const val LABEL_LRCLIB = "LRCLIB"
         const val LABEL_DEMO = "演示歌词"
+        const val LABEL_NETEASE = "网易云音乐"
+        const val LABEL_QQ = "QQ 音乐"
 
         /** LRCLIB User-Agent，按 `docs/LYRICS.md` 固定格式。 */
         fun userAgent(): String =
@@ -1327,6 +1624,15 @@ private const val PROBE_SNAPSHOT_TTL_MS = 300_000L
 private const val BILI_CACHE_MAX = 128
 private const val SNAPSHOT_CACHE_MAX = 256
 private const val MAX_REMOTE_BYTES = 4 * 1024 * 1024
+
+/** 在线并行择优的预算与上限。 */
+private const val ONLINE_SEARCH_BUDGET_MS = 7_000L
+private const val SEARCH_PANEL_BUDGET_MS = 6_000L
+private const val LYRIC_FETCH_BUDGET_MS = 3_000L
+private const val LYRIC_FETCH_TOP = 5
+private const val SEARCH_RESULTS_PER_SOURCE = 5
+private const val SEARCH_RESULTS_TOTAL = 15
+private const val PROVIDER_CACHE_MAX = 128
 
 /** 偏移来源：系统自动校准 / 用户手动。 */
 private const val OFFSET_MODE_AUTO = "auto"

@@ -253,19 +253,22 @@ object LyricsMatch {
     )
 
     /**
-     * 过滤并排序 LRCLIB 候选：排除器乐/伴奏、无歌词、歌手冲突、时长差 > 45s；
-     * 排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
+     * 过滤并排序 LRCLIB 候选：排除器乐/伴奏、无歌词（[requireLyrics] 为 true 时）、
+     * 歌手冲突、时长差 > 45s；排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
+     *
+     * 在线并行择优会传 `requireLyrics = false`：搜索结果可能还没带歌词，选中后再按 id 拉取。
      */
     fun rank(
         candidates: List<LyricsCandidate>,
         queries: List<Query>,
         upper: String,
         videoDurationSec: Int,
+        requireLyrics: Boolean = true,
     ): List<Pair<LyricsCandidate, MatchScore>> {
         val ranked = ArrayList<Triple<LyricsCandidate, MatchScore, Long>>()
         for (candidate in candidates) {
             if (candidate.instrumental) continue
-            if (!candidate.hasLyrics) continue
+            if (requireLyrics && !candidate.hasLyrics) continue
             if (INSTRUMENTAL_TITLE.containsMatchIn(normalize(candidate.track))) continue
             if (candidate.duration > 0 && videoDurationSec > 0 &&
                 abs(candidate.duration - videoDurationSec) > MAX_DURATION_DIFF
@@ -297,7 +300,7 @@ object LyricsMatch {
             compareByDescending<Triple<LyricsCandidate, MatchScore, Long>> { it.second.total }
                 .thenBy { if (it.first.synced) 0 else 1 }
                 .thenBy { it.third }
-                .thenBy { it.first.id },
+                .thenComparator { left, right -> compareIds(left.first.id, right.first.id) },
         )
         return ranked.map { it.first to it.second }
     }
@@ -312,6 +315,25 @@ object LyricsMatch {
         rank(candidates, queries, upper, videoDurationSec).firstOrNull()
 
     // ------------------------------------------------------------ 内部工具
+
+    /**
+     * 与 Python `_id_sort_key` 一致：纯数字 id 先按数值排序（`"2"` 在 `"10"` 前），
+     * 其它字符串排在数字之后按字典序。超过 Long 范围的数字也能正确比较。
+     */
+    private fun compareIds(left: String, right: String): Int {
+        val leftNumeric = left.isNotEmpty() && left.all { it.isDigit() }
+        val rightNumeric = right.isNotEmpty() && right.all { it.isDigit() }
+        if (leftNumeric && rightNumeric) {
+            val normalizedLeft = left.trimStart('0').ifEmpty { "0" }
+            val normalizedRight = right.trimStart('0').ifEmpty { "0" }
+            if (normalizedLeft.length != normalizedRight.length) {
+                return normalizedLeft.length.compareTo(normalizedRight.length)
+            }
+            return normalizedLeft.compareTo(normalizedRight)
+        }
+        if (leftNumeric != rightNumeric) return if (leftNumeric) -1 else 1
+        return left.compareTo(right)
+    }
 
     private fun splitByDash(text: String): Pair<String, String>? {
         val match = DASH_SEPARATOR.find(text) ?: return null
