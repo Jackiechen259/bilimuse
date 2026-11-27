@@ -823,7 +823,18 @@ class LyricsRepository(
                     }
                 }
 
-            val lrclibFound = withTimeoutOrNull(onlineSearchBudgetMs) { lrclibDeferred.await() }
+            // 预算在启动等待时统一计时：每个来源的超时同时开始，
+            // 总耗时不超过一个预算，而不是串行累加。
+            val lrclibBudgeted = async {
+                withTimeoutOrNull(onlineSearchBudgetMs) { lrclibDeferred.await() }
+            }
+            val providerBudgeted = providerDeferred.map { deferred ->
+                async {
+                    withTimeoutOrNull(onlineSearchBudgetMs) { deferred.await() }
+                }
+            }
+
+            val lrclibFound = lrclibBudgeted.await()
             if (lrclibFound == null) {
                 // 搜索预算耗尽：取消仍在等待的查询，按空结果继续，不拖住整次解析。
                 probe.timeout = true
@@ -844,8 +855,8 @@ class LyricsRepository(
                     synced = record.syncedLyrics != null,
                 )
             }
-            val providerTracks = providerDeferred.flatMap { deferred ->
-                val found = withTimeoutOrNull(onlineSearchBudgetMs) { deferred.await() }
+            val providerTracks = providerBudgeted.zip(providerDeferred).flatMap { (wrapper, deferred) ->
+                val found = wrapper.await()
                 if (found == null) {
                     // 单个来源超预算：取消它，但保留其它已完成来源的结果。
                     probe.timeout = true

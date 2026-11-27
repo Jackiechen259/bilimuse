@@ -576,6 +576,38 @@ class LyricsRepositoryTest {
         assertTrue("慢 provider 必须在搜索预算内被丢弃，实际 ${elapsedMs}ms", elapsedMs < 1_500)
     }
 
+    @Test
+    fun allSlowSourcesShareSingleOnlineSearchBudget() {
+        settings = EngineSettings(lyricsBili = false)
+        // LRCLIB 永不响应，两家 provider 也都慢于预算：三者的超时必须同时开始计时，
+        // 否则串行等待会让总耗时会累加到 2~3 个预算。
+        respond { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
+        val budgetMs = 100L
+        val repo = repository(
+            providers = listOf(
+                DelayedLyricsProvider(source = LyricsRepository.SOURCE_NETEASE, searchDelayMs = 400L),
+                DelayedLyricsProvider(source = LyricsRepository.SOURCE_QQ, searchDelayMs = 400L),
+            ),
+            onlineSearchBudgetMs = budgetMs,
+        )
+
+        val begin = System.nanoTime()
+        val result = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        val elapsedMs = (System.nanoTime() - begin) / 1_000_000
+
+        assertEquals("none", result.status)
+        assertEquals("timeout", result.reason)
+        assertTrue(
+            "所有来源应共享一个并发预算，实际 ${elapsedMs}ms（预算 ${budgetMs}ms）",
+            elapsedMs < budgetMs * 3,
+        )
+        assertTrue(
+            "超预算的来源不能返回歌词",
+            result.source != LyricsRepository.SOURCE_NETEASE &&
+                result.source != LyricsRepository.SOURCE_QQ,
+        )
+    }
+
     // ------------------------------------------------------------ 演示模式
 
     @Test
@@ -1200,6 +1232,28 @@ class LyricsRepositoryTest {
         }
 
         override suspend fun lyric(track: ProviderTrack): String? = null
+    }
+
+    /** 慢于预算、但最终会返回带歌词曲目的 provider：验证超时结果不会被采用。 */
+    private class DelayedLyricsProvider(
+        override val source: String,
+        private val searchDelayMs: Long,
+    ) : LyricsProvider {
+        override suspend fun search(keyword: String): List<ProviderTrack> {
+            delay(searchDelayMs)
+            return listOf(
+                ProviderTrack(
+                    source = source,
+                    id = "1001",
+                    track = "夜航星",
+                    artist = "不才",
+                    duration = 304,
+                    syncedLyrics = "[00:12.00]慢来源歌词",
+                ),
+            )
+        }
+
+        override suspend fun lyric(track: ProviderTrack): String? = track.syncedLyrics
     }
 
     private class FakeBili : LyricsBiliSource {        override var loggedIn: Boolean = true
