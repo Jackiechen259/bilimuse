@@ -24,6 +24,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -151,6 +152,37 @@ class LyricsRepositoryTest {
     }
 
     @Test
+    fun searchCapsEachSourceAtFiveAndTotalAtFifteen() {
+        settings = EngineSettings(lyricsBili = false)
+        val records = JsonArray((1..12).map { id -> recordJson(id = id.toLong()) })
+        val neteaseSongs = (1..12).joinToString(",") { index ->
+            """{"id":${1000 + index},"name":"夜航星","artists":[{"name":"不才"}],
+            "album":{"name":"夜航星"},"duration":304000}"""
+        }
+        val qqSongs = (1..12).joinToString(",") { index ->
+            """{"mid":"mid${1000 + index}","title":"夜航星","singer":[{"name":"不才"}],
+            "album":{"name":"夜航星"},"interval":304}"""
+        }
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/api/search" -> json(records)
+                "/api/search/get" -> MockResponse().setBody(
+                    """{"result":{"songs":[$neteaseSongs]}}""",
+                )
+                "/cgi-bin/musicu.fcg" -> MockResponse().setBody(
+                    """{"req":{"data":{"body":{"song":{"list":[$qqSongs]}}}}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val candidates = runBlocking { repository(providers = testProviders()).search("夜航星") }
+        assertEquals("每个来源 5 条、总计 15 条", 15, candidates.size)
+        assertEquals(5, candidates.count { it.source == LyricsRepository.SOURCE_LRCLIB })
+        assertEquals(5, candidates.count { it.source == LyricsRepository.SOURCE_NETEASE })
+        assertEquals(5, candidates.count { it.source == LyricsRepository.SOURCE_QQ })
+    }
+
+    @Test
     fun useCandidateLocksPinnedLrclibId() {
         respond { request ->
             when (request.requestUrl!!.encodedPath) {
@@ -184,7 +216,7 @@ class LyricsRepositoryTest {
     }
 
     @Test
-    fun pinNeteaseByStringIdReturnsCachedLyrics() {
+    fun pinNeteaseByStringIdFetchesLyrics() {
         settings = EngineSettings(lyricsBili = false)
         respond { request ->
             when (request.requestUrl!!.encodedPath) {
@@ -210,6 +242,160 @@ class LyricsRepositoryTest {
         assertEquals("ok", result.status)
         assertEquals("netease", result.source)
         assertEquals("1910486894", result.meta.matched?.id)
+    }
+
+    @Test
+    fun useCandidateNeteaseFetchesLyricsByStringId() {
+        settings = EngineSettings(lyricsBili = false)
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/api/song/lyric" -> MockResponse().setBody(
+                    """{"lrc":{"lyric":"[00:12.00]执念的鱼\n[00:15.00]我"}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = repository(providers = testProviders())
+        val result = runBlocking {
+            repo.useCandidate(
+                bvid,
+                LyricsCandidate(
+                    source = LyricsRepository.SOURCE_NETEASE,
+                    id = "1910486894",
+                    track = "夜航星",
+                    artist = "不才",
+                    duration = 304,
+                ),
+            )
+        }
+        assertEquals("ok", result.status)
+        assertEquals("netease", result.source)
+        assertEquals("1910486894", result.meta.matched?.id)
+        val prefs = repo.preferences(bvid)
+        assertEquals("netease", prefs.pinSource)
+        assertEquals("1910486894", prefs.pinId)
+    }
+
+    @Test
+    fun useCandidateQqFetchesLyricsByStringMid() {
+        settings = EngineSettings(lyricsBili = false)
+        val encoded = Base64.getEncoder().encodeToString(
+            "[00:12.00]执念的鱼\n[00:15.00]我".toByteArray(Charsets.UTF_8),
+        )
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/cgi-bin/musicu.fcg" -> MockResponse().setBody(
+                    """{"req":{"data":{"lyric":"$encoded"}}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = repository(providers = testProviders())
+        val result = runBlocking {
+            repo.useCandidate(
+                bvid,
+                LyricsCandidate(
+                    source = LyricsRepository.SOURCE_QQ,
+                    id = "003v3N4C2V0i8B",
+                    track = "夜航星",
+                    artist = "不才",
+                    duration = 304,
+                ),
+            )
+        }
+        assertEquals("ok", result.status)
+        assertEquals("qq", result.source)
+        assertEquals("003v3N4C2V0i8B", result.meta.matched?.id)
+        val prefs = repo.preferences(bvid)
+        assertEquals("qq", prefs.pinSource)
+        assertEquals("003v3N4C2V0i8B", prefs.pinId)
+    }
+
+    @Test
+    fun neteaseUseCandidateIsDisabledWhenSettingOff() {
+        settings = EngineSettings(lyricsNetease = false, lyricsBili = false)
+        respond { MockResponse().setResponseCode(500) }
+        val repo = repository(providers = testProviders())
+        val result = runBlocking {
+            repo.useCandidate(
+                bvid,
+                LyricsCandidate(
+                    source = LyricsRepository.SOURCE_NETEASE,
+                    id = "1910486894",
+                    track = "夜航星",
+                    artist = "不才",
+                    duration = 304,
+                ),
+            )
+        }
+        assertEquals("none", result.status)
+        assertEquals("disabled", result.reason)
+        assertEquals("关闭网易云后不能请求 provider", 0, server.requestCount)
+        assertNull("被拒绝的候选不能写 pin", repo.preferences(bvid).pinSource)
+    }
+
+    @Test
+    fun cachedNeteaseResultIsIgnoredWhenSettingOff() {
+        settings = EngineSettings(lyricsBili = false)
+        respond(neteaseOnlyDispatcher())
+        val repo = repository(providers = testProviders())
+        val first = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertEquals("netease", first.source)
+
+        settings = EngineSettings(lyricsNetease = false, lyricsBili = false)
+        val second = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertFalse("关闭网易云后不能吃它的缓存", second.meta.cached)
+        assertEquals("none", second.status)
+    }
+
+    @Test
+    fun neteasePinIsSkippedWhenSettingOff() {
+        settings = EngineSettings(lyricsNetease = false, lyricsBili = false)
+        respond(neteaseOnlyDispatcher())
+        val repo = repository(providers = testProviders())
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_NETEASE,
+            LyricsCandidate(
+                source = LyricsRepository.SOURCE_NETEASE,
+                id = "1910486894",
+                track = "夜航星",
+                artist = "不才",
+                duration = 304,
+            ),
+        )
+        val result = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertEquals("none", result.status)
+        assertFalse("关闭网易云后不能按 pin 拉歌词", drainPaths().contains("/api/song/lyric"))
+    }
+
+    @Test
+    fun setPinRejectsMissingOrMismatchedCandidateForOnlineSources() {
+        val repo = repository()
+        repo.setPin(bvid, LyricsRepository.SOURCE_NETEASE, null)
+        assertNull("在线来源必须带候选", repo.preferences(bvid).pinSource)
+
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_NETEASE,
+            LyricsCandidate(source = LyricsRepository.SOURCE_QQ, id = "1", track = "夜航星"),
+        )
+        assertNull("候选来源必须与锁定来源一致", repo.preferences(bvid).pinSource)
+
+        repo.setPin(bvid, LyricsRepository.SOURCE_LRCLIB, null)
+        assertNull("LRCLIB 同样必须带候选", repo.preferences(bvid).pinSource)
+
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_NETEASE,
+            LyricsCandidate(
+                source = LyricsRepository.SOURCE_NETEASE,
+                id = "1910486894",
+                track = "夜航星",
+            ),
+        )
+        assertEquals(LyricsRepository.SOURCE_NETEASE, repo.preferences(bvid).pinSource)
+        assertEquals("1910486894", repo.preferences(bvid).pinId)
     }
 
     @Test
@@ -806,6 +992,26 @@ class LyricsRepositoryTest {
     }
 
     @Test
+    fun sourcesReportsPerProviderMatchesEvenWhenAnotherSourceWins() {
+        settings = EngineSettings(lyricsBili = false)
+        respond(providerDispatcher())
+        val repo = repository(providers = testProviders())
+
+        // 自动解析由 LRCLIB 胜出；换源菜单仍必须报告网易云 / QQ 各自的命中。
+        val resolved = runBlocking { repo.resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertEquals("lrclib", resolved.source)
+
+        val items = runBlocking { repo.sources(bvid, "夜航星 - 不才", "不才", 304) }
+        val netease = items.first { it.source == LyricsRepository.SOURCE_NETEASE }
+        val qq = items.first { it.source == LyricsRepository.SOURCE_QQ }
+        assertTrue("网易云即使没胜出也应可用", netease.available)
+        assertEquals("1910486894", netease.matched?.id)
+        assertTrue("QQ 即使没胜出也应可用", qq.available)
+        assertEquals("003v3N4C2V0i8B", qq.matched?.id)
+        assertEquals("夜航星", qq.matched?.track)
+    }
+
+    @Test
     fun sourcesUsesNeutralBiliLabelWhenUnavailable() {
         // 演示曲目不探测 B 站字幕：不可用时应显示中性的「B 站字幕」，而不是「（人工）」。
         val items = runBlocking { repository().sources(demoBvid, "", "", 45) }
@@ -1232,6 +1438,39 @@ class LyricsRepositoryTest {
             QQMusicProvider(LyricsRepository.defaultLrclibClient(), base),
         )
     }
+
+    /** LRCLIB 命中 + 网易云 / QQ 都能搜到同一首歌的 dispatcher。 */
+    private fun providerDispatcher(): (RecordedRequest) -> MockResponse = { request ->
+        when (request.requestUrl!!.encodedPath) {
+            "/api/search" -> json(JsonArray(listOf(recordJson())))
+            "/api/search/get" -> MockResponse().setBody(neteaseSearchBody())
+            "/cgi-bin/musicu.fcg" -> MockResponse().setBody(qqSearchBody())
+            "/api/song/lyric" -> MockResponse().setBody(
+                """{"lrc":{"lyric":"[00:12.00]执念的鱼\n[00:15.00]我"}}""",
+            )
+            else -> MockResponse().setResponseCode(404)
+        }
+    }
+
+    /** LRCLIB 空结果 + 只有网易云能命中的 dispatcher（用于设置开关用例）。 */
+    private fun neteaseOnlyDispatcher(): (RecordedRequest) -> MockResponse = { request ->
+        when (request.requestUrl!!.encodedPath) {
+            "/api/search" -> json(JsonArray(emptyList()))
+            "/api/search/get" -> MockResponse().setBody(neteaseSearchBody())
+            "/api/song/lyric" -> MockResponse().setBody(
+                """{"lrc":{"lyric":"[00:12.00]执念的鱼\n[00:15.00]我"}}""",
+            )
+            else -> MockResponse().setResponseCode(404)
+        }
+    }
+
+    private fun neteaseSearchBody(): String =
+        """{"result":{"songs":[{"id":1910486894,"name":"夜航星","artists":[{"name":"不才"}],
+        "album":{"name":"夜航星"},"duration":304000}]}}"""
+
+    private fun qqSearchBody(): String =
+        """{"req":{"data":{"body":{"song":{"list":[{"mid":"003v3N4C2V0i8B","title":"夜航星",
+        "singer":[{"name":"不才"}],"album":{"name":"夜航星"},"interval":304}]}}}}}"""
 
     private fun drainRequests(): List<RecordedRequest> {
         val requests = ArrayList<RecordedRequest>()

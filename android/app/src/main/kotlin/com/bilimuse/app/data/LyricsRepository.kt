@@ -163,27 +163,20 @@ class LyricsRepository(
         val settings = settingsProvider()
         val demo = isDemoBvid(bvid)
         val localAvailable = readLocal(bvid) != null
-        if (!demo) {
-            val snapshot = snapshots[bvid]
-            if (snapshot != null && snapshot.expiresAt > clock() &&
-                snapshot.online == settings.lyricsOnline &&
-                snapshot.biliEnabled == settings.lyricsBili &&
-                snapshot.loggedIn == bili.loggedIn
-            ) {
-                return sourceItems(
-                    localAvailable,
-                    snapshot.biliKind,
-                    null,
-                    snapshot.onlineMatched,
-                    demo = false,
-                )
-            }
+
+        // 快照只复用 B 站字幕类型：在线可用性必须逐来源现算。
+        // 自动解析写进快照的只有胜出来源，直接沿用会让其它在线来源被误报为不可用。
+        val snapshot = snapshots[bvid]?.takeIf {
+            it.expiresAt > clock() &&
+                it.online == settings.lyricsOnline &&
+                it.biliEnabled == settings.lyricsBili &&
+                it.loggedIn == bili.loggedIn
         }
 
         val probe = Probe(bvid)
-        var biliKind = ""
-        if (!demo && settings.lyricsBili) {
-            runCatching {
+        var biliKind = snapshot?.biliKind.orEmpty()
+        if (snapshot == null && !demo && settings.lyricsBili) {
+            try {
                 val tracks = probe.subtitleTracks()
                 val manual = tracks?.firstOrNull { !it.isAi }
                 val ai = tracks?.firstOrNull { it.isAi && it.lan == "ai-zh" }
@@ -193,27 +186,23 @@ class LyricsRepository(
                     ai != null -> "ai"
                     else -> ""
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 字幕探测失败只影响 B 站一项，继续计算在线来源。
             }
         }
 
         val onlineMatched = LinkedHashMap<String, LyricsMatched?>()
         if (!demo && settings.lyricsOnline) {
-            runCatching {
-                val effectiveDuration = if (durationSec > 0) durationSec else probe.pageDurationSec
-                val hits = findOnline(
-                    probe, title, upper, effectiveDuration, settings, fetchLyrics = false,
+            try {
+                onlineMatched.putAll(
+                    bestMatchPerSource(probe, title, upper, durationSec, settings),
                 )
-                hits.groupBy { it.source }.forEach { (source, list) ->
-                    list.firstOrNull()?.let { hit ->
-                        onlineMatched[source] = LyricsMatched(
-                            source = hit.source,
-                            id = hit.id,
-                            track = hit.track,
-                            artist = hit.artist,
-                            duration = hit.duration,
-                        )
-                    }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 在线探测失败：来源按不可用展示，不影响换源菜单本身。
             }
         }
         putSnapshot(
@@ -285,44 +274,58 @@ class LyricsRepository(
         val keyword = query.trim()
         if (keyword.isEmpty() || !settingsProvider().lyricsOnline) return emptyList()
         val settings = settingsProvider()
-        return withTimeoutOrNull(SEARCH_PANEL_BUDGET_MS) {
-            coroutineScope {
-                val lrclibDeferred = async(Dispatchers.IO) {
-                    runCatching {
-                        cachedSearch(mapOf("q" to keyword), Probe(""), refresh = false)
-                    }.getOrNull()
+        return coroutineScope {
+            val lrclibDeferred = async(Dispatchers.IO) {
+                try {
+                    cachedSearch(mapOf("q" to keyword), Probe(""), refresh = false)
                         ?.take(SEARCH_RESULTS_PER_SOURCE)
                         ?.map { it.toCandidate() }
                         ?: emptyList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
                 }
-                val providerDeferred = providers
-                    .filter { providerEnabled(it.source, settings) }
-                    .map { provider ->
-                        async(Dispatchers.IO) {
-                            runCatching {
-                                providerRecords(provider, keyword, refresh = false)
-                            }.getOrNull().orEmpty()
+            }
+            val providerDeferred = providers
+                .filter { providerEnabled(it.source, settings) }
+                .map { provider ->
+                    async(Dispatchers.IO) {
+                        try {
+                            providerRecords(provider, keyword, refresh = false)
                                 .take(SEARCH_RESULTS_PER_SOURCE)
-                                .map { track ->
-                                    LyricsCandidate(
-                                        source = track.source,
-                                        id = track.id,
-                                        track = track.track,
-                                        artist = track.artist,
-                                        album = track.album,
-                                        duration = track.duration,
-                                        instrumental = track.instrumental,
-                                        synced = track.syncedLyrics != null,
-                                        hasLyrics = track.syncedLyrics != null ||
-                                            track.plainLyrics != null,
-                                    )
-                                }
+                                .map { it.toCandidate() }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            emptyList()
                         }
                     }
-                val items = lrclibDeferred.await() + providerDeferred.awaitAll().flatten()
-                items.take(SEARCH_RESULTS_TOTAL)
+                }
+
+            // 每个来源单独计时：慢来源超时只丢它自己的结果，已完成的来源仍然保留。
+            val lrclibBudgeted = async {
+                withTimeoutOrNull(SEARCH_PANEL_BUDGET_MS) { lrclibDeferred.await() }
             }
-        } ?: emptyList()
+            val providerBudgeted = providerDeferred.map { deferred ->
+                async {
+                    withTimeoutOrNull(SEARCH_PANEL_BUDGET_MS) { deferred.await() }
+                }
+            }
+
+            val lrclibItems = lrclibBudgeted.await()
+            if (lrclibItems == null) lrclibDeferred.cancel()
+            val providerItems = providerBudgeted.zip(providerDeferred).flatMap { (wrapper, deferred) ->
+                val found = wrapper.await()
+                if (found == null) {
+                    deferred.cancel()
+                    emptyList()
+                } else {
+                    found
+                }
+            }
+            (lrclibItems.orEmpty() + providerItems).take(SEARCH_RESULTS_TOTAL)
+        }
     }
 
     /** 采用某条在线候选取代当前歌词并锁定（pin），之后解析优先用这条来源与 id。 */
@@ -370,6 +373,8 @@ class LyricsRepository(
                         ?: return@withLock LyricsResult.none(LyricsResult.REASON_DISABLED)
                     val text = try {
                         provider.lyric(candidate.toProviderTrack())
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         null
                     } ?: return@withLock LyricsResult.none(LyricsResult.REASON_NOT_FOUND)
@@ -428,6 +433,19 @@ class LyricsRepository(
         instrumental = instrumental,
         syncedLyrics = null,
         plainLyrics = null,
+    )
+
+    /** 搜索结果里的归一化曲目 → 播放候选（是否带歌词只影响展示与后续拉取）。 */
+    private fun ProviderTrack.toCandidate(): LyricsCandidate = LyricsCandidate(
+        source = source,
+        id = id,
+        track = track,
+        artist = artist,
+        album = album,
+        duration = duration,
+        instrumental = instrumental,
+        synced = syncedLyrics != null,
+        hasLyrics = syncedLyrics != null || plainLyrics != null,
     )
 
     /**
@@ -748,6 +766,8 @@ class LyricsRepository(
                                     duration = prefs.pinDuration,
                                 ),
                             )
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             null
                         }
@@ -961,6 +981,105 @@ class LyricsRepository(
             }
         }
         return records
+    }
+
+    /**
+     * 每个已启用的在线来源**各自**选出的最佳匹配，供换源菜单展示可用性。
+     *
+     * 与 [findOnline] 的全局 top-N 不同：每个来源独立排名，全局排序在前 5 之外的来源
+     * 也能正确显示为可用。LRCLIB 直接取有序结果的第一个；provider 先按关键词收集、
+     * 按 id 去重，再用同一套 [LyricsMatch.rank]（`requireLyrics = false`）取第一个。
+     */
+    private suspend fun bestMatchPerSource(
+        probe: Probe,
+        title: String,
+        upper: String,
+        durationSec: Int,
+        settings: EngineSettings,
+        refresh: Boolean = false,
+    ): Map<String, LyricsMatched?> {
+        val matched = LinkedHashMap<String, LyricsMatched?>()
+        matched[SOURCE_LRCLIB] = null
+        val queries = LyricsMatch.candidates(title, upper)
+        if (queries.isEmpty()) return matched
+        val effectiveDuration = if (durationSec > 0) durationSec else probe.pageDurationSec
+        val keywords = providerKeywords(queries, LyricsMatch.cleanTitle(title))
+
+        return coroutineScope {
+            val lrclibDeferred = async(Dispatchers.IO) {
+                try {
+                    findLrclib(probe, title, upper, durationSec, refresh)
+                        .firstOrNull()
+                        ?.let { (record, _) ->
+                            LyricsMatched(
+                                source = SOURCE_LRCLIB,
+                                id = record.id.toString(),
+                                track = record.track,
+                                artist = record.artist,
+                                duration = record.duration,
+                            )
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            val providerDeferred = providers
+                .filter { providerEnabled(it.source, settings) }
+                .map { provider ->
+                    async(Dispatchers.IO) {
+                        val tracks = keywords.flatMap { keyword ->
+                            try {
+                                providerRecords(provider, keyword, refresh)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                emptyList()
+                            }
+                        }.distinctBy { it.id }
+                        val best = LyricsMatch.rank(
+                            candidates = tracks.map { it.toCandidate() },
+                            queries = queries,
+                            upper = upper,
+                            videoDurationSec = effectiveDuration,
+                            requireLyrics = false,
+                        ).firstOrNull()?.first
+                        provider.source to best?.let {
+                            LyricsMatched(
+                                source = it.source,
+                                id = it.id,
+                                track = it.track,
+                                artist = it.artist,
+                                duration = it.duration,
+                            )
+                        }
+                    }
+                }
+
+            // 每个来源的超时同时开始计时，总耗时不超过一个搜索预算。
+            val lrclibBudgeted = async {
+                withTimeoutOrNull(onlineSearchBudgetMs) { lrclibDeferred.await() }
+            }
+            val providerBudgeted = providerDeferred.map { deferred ->
+                async {
+                    withTimeoutOrNull(onlineSearchBudgetMs) { deferred.await() }
+                }
+            }
+
+            matched[SOURCE_LRCLIB] = lrclibBudgeted.await()
+            if (matched[SOURCE_LRCLIB] == null) lrclibDeferred.cancel()
+            providerBudgeted.zip(providerDeferred).forEach { (wrapper, deferred) ->
+                val found = wrapper.await()
+                if (found == null) {
+                    // 单个来源超预算：取消它，其它来源仍照常展示。
+                    deferred.cancel()
+                } else {
+                    matched[found.first] = found.second
+                }
+            }
+            matched
+        }
     }
 
     /**
