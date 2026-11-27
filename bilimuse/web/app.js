@@ -2347,7 +2347,7 @@ const LYRICS_REASON_TIPS = {
   },
   timeout: {
     title: '歌词查询超时',
-    hint: 'LRCLIB 暂时没有响应，稍后重试就好，不影响正在播放的音频。',
+    hint: '在线歌词服务暂时没有响应，稍后重试就好，不影响正在播放的音频。',
     actions: ['retry', 'search', 'import'],
   },
   error: {

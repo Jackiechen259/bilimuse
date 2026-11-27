@@ -106,12 +106,14 @@ B 站标题是给人看的，不是给曲库搜的（实测 `【纯享版】孤�
 
 - LRCLIB 每首歌最多 4 条查询并行；网易云 / QQ 各自最多 3 条关键词搜索。单请求 6s 超时，
   在线搜索阶段整轮总预算 7s，歌词拉取阶段预算 3s；超时未完成的任务取消，已完成的结果
-  照常参与择优。LRCLIB 全局并发上限 4；网易云 / QQ 每个来源最多 3 条关键词并行，不重试。
+  照常参与择优。LRCLIB 全局并发上限 4；网易云 / QQ 每个来源同时最多 2 个请求（搜索与
+  歌词拉取共用这一上限），不重试。
 - 429 / 5xx / 加密响应 / 非预期结构一律视为该来源本轮不可用，不影响其他来源。
 - 查询结果只驻内存（不落盘）：正结果缓存 1 小时、空结果 10 分钟，最多 128 条，三家共享
   同一个 LRU；缓存键是 `(source, 查询参数)`，同一组查询的在途请求会合并。
-- 换源面板复用最近 5 分钟的解析快照（B 站轨道、三家在线来源的 matched 结果），resolve 后
-  紧接着打开换源不会重复请求；在线 / B 站 / 网易云 / QQ 任一开关或登录态变化都会让快照失效。
+- 换源面板只复用最近 5 分钟的 B 站字幕探测快照；三家在线来源的可用性逐来源现算（镜像
+  安卓 `bestMatchPerSource`），搜索结果命中缓存，resolve 后紧接着打开换源通常不会重复
+  请求网络。在线 / B 站 / 网易云 / QQ 任一开关或登录态变化都会让快照失效。
 
 ## 网易云音乐
 
@@ -196,8 +198,12 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
 ```
 
 `req.data.lyric` 是 **base64 编码的 UTF-8 LRC**，先 base64 解码再交给现有解析器。
-缺少 `req.data.lyric` 或歌词为空返回 `None`；base64 解码失败按该来源本轮不可用降级。
+缺少 `req.data.lyric` 或歌词为空返回 `None`；base64 解码失败（严格 `validate=True`，
+非法字符 / 填充错误）按该来源本轮不可用降级。
 当前**不判断** `req.retcode`；`req.data.trans`（翻译）不读取。
+
+`songID` 不需要：2026-11-27 对 `u.y.qq.com` 实测，只有 `songMid` + `format` 的
+payload 返回了 1440 字符的 LRC。
 
 实测 QQ 偶尔对单关键词返回空列表，因此每个来源会尝试最多 3 个查询关键词。
 
@@ -240,8 +246,8 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
 - 有 `pin` 时跳过缓存读取，每次都真正尝试 pin；非 pin 来源的降级结果也不写缓存。
 - 同一 `bvid` 的解析用锁合并并发请求，避免切歌/重试时重复打在线来源；锁表过大时清理已释放的锁。
 - `refresh=1` 绕过缓存与在线查询缓存，重新匹配并重新校准；只清缓存，不动用户本地文件与偏好。
-- 解析快照按 `bvid` 记录 B 站字幕类型与**三家在线来源各自的 matched**，供 `/sources`
-  在 5 分钟内复用；任一相关开关或登录态变化即失效。
+- 解析快照按 `bvid` 记录 B 站字幕类型 / 轨道 id，供 `/sources` 在 5 分钟内复用；在线来源
+  可用性不在快照里，由 `/sources` 逐来源现算；任一相关开关或登录态变化即失效。
 
 ## 偏移与自动校准
 
@@ -335,7 +341,7 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
 | POST | `/api/lyrics/{bvid}` | `{"lrc": "..."}` | 导入本地 LRC，返回 local 结果；超过 256 KB 返回 400 |
 | DELETE | `/api/lyrics/{bvid}` | — | 删除本地 LRC 与缓存 |
 | POST | `/api/lyrics/{bvid}/prefs` | `{"offset": 0.5, "offset_mode": "manual", "pin_source": "netease", "pin_id": "1910486894"}` | 四字段都可省略；传 `null` 表示清除。带非零 `offset` 即写 `manual`（`offset=0` 例外，视为恢复 `auto`）；`offset_mode:"auto"` 会把偏移归零并恢复自动校准。`lrclib` / `netease` / `qq` 必须带 `pin_id`；`bili` 可以只锁来源（内部人工优先、AI 兜底） |
-| GET | `/api/lyrics/{bvid}/sources` | `?title=&upper=&duration=` | 换源菜单：各来源可用性与标签；5 分钟内复用最近解析快照 |
+| GET | `/api/lyrics/{bvid}/sources` | `?title=&upper=&duration=` | 换源菜单：各来源可用性与标签；B 站字幕条目复用 5 分钟快照，在线可用性逐来源现算（搜索缓存加速） |
 | GET | `/api/lyrics/search` | `?q=关键词` | 并行搜索 LRCLIB / 网易云 / QQ，每个来源最多 5 条、总计最多 15 条；按来源分组返回 |
 | POST | `/api/lyrics/{bvid}/use` | `{"source": "netease", "id": "1910486894", "track": "", "artist": "", "duration": 0}` | 采用某条候选并锁定；`source` 省略时默认 `lrclib`，兼容旧客户端。`track` / `artist` / `duration` 可选，用于补充 pin 元数据 |
 
@@ -505,16 +511,18 @@ TV 布局、改动 BTR 与音轨选择。
 - 打分：完全匹配、包含匹配、instrumental / 伴奏标题排除、无歌词记录跳过、歌手冲突门控、
   45s 时长硬过滤边界、同步歌词 tie-break、时长差惩罚、阈值边界、`A feat. B` 歌手拆分。
 - 网易云：搜索结果解析、毫秒转秒、多歌手 `/` 拼接、专辑与时长；密文响应 / `nolyric` /
-  `uncollected` / 空歌词 → 未命中；歌词 LRC 交给现有解析器。
+  `uncollected` / 空歌词 → 未命中；歌词 LRC 交给现有解析器；请求 host / UA 校验、超 4 MB
+  响应体拒绝、非法 JSON → `ProviderError`。
 - QQ：musicu 搜索解析、`interval` 秒、多歌手拼接；base64 歌词解码；空歌词 → 未命中；
-  单关键词空结果后其他关键词仍能命中（不判断 `retcode`）。
+  非法 base64 / 非法 mid → `ProviderError`；请求 host / UA / Content-Type 校验；单关键词
+  空结果后其他关键词仍能命中（不判断 `retcode`）。
 - 跨来源：三家合并后按总分排序、同分时 LRCLIB > 网易云 > QQ；前 5 条歌词拉取与次选回退；
   人工字幕存在时零在线请求；单个来源超时只降级该来源；全部超时 → `reason=timeout`。
-- 查询：LRCLIB 计划顺序 / 去重 / 上限、网易云 / QQ 关键词去重与最多 3 条、并行聚合与
-  部分失败、预算取消、全局择优、无歌词次选、搜索缓存按 `(source, 参数)` 分键、TTL 与
-  在途合并、换源快照零额外请求。
+- 查询：LRCLIB 计划顺序 / 去重 / 上限、网易云 / QQ 关键词去重与最多 3 条、每个来源并发
+  上限 2、并行聚合与部分失败、预算取消、全局择优、无歌词次选、搜索缓存按 `(source, 参数)`
+  分键、TTL 与在途合并、换源探测命中缓存时零额外请求。
 - id：`/search`、`meta.matched`、`pin` 全部为字符串；数字 id 输入兼容；非法来源 id
-  （网易云非数字 / QQ 非法 mid）拒绝；`/use` 缺省 source 默认 `lrclib`。
+  （网易云非数字 / QQ 非法 mid / B 站 pin 非数字）拒绝；`/use` 缺省 source 默认 `lrclib`。
 - 校准：合成数据 +3.5s / −7.0s / +29.5s / 0s、噪声行、双峰拒绝、少于 8 行拒绝、
   自动应用与手动优先、`offset_mode` 迁移、缓存命中保持偏移、`refresh` 重新校准。
 - 阶梯：本地优先、pin 生效（含在线来源 pin）、关闭 `lyrics_online` 后不请求任何在线来源、
@@ -523,8 +531,9 @@ TV 布局、改动 BTR 与音轨选择。
 - 缓存：v3 写入、v2（及更早）直接丢弃、命中不请求、`refresh` 强制刷新、未命中缓存 6 小时、
   `disabled` / `not_logged_in` 不缓存、任一来源开关或 `lyrics_online` 关闭时旧缓存不生效、
   pin 存在时不被缓存短路。
-- 快照：`/sources` 复用 5 分钟快照并保留三家各自的 `online_matched`；任一开关或登录态
-  变化后快照失效。
+- 快照 / 换源：`/sources` 只复用 B 站字幕探测快照，在线可用性逐来源现算；人工字幕解析
+  提前结束后仍报告网易云 / QQ 命中；命中缓存缩小胜出集后仍报告全部匹配；任一开关或
+  登录态变化后快照失效。
 - 演示模式：零网络。
 - 安全：LRCLIB 请求头里没有 `Cookie`；网易云 / QQ 请求头里没有 B 站 Cookie，且只出现
   清洗后的关键词；非法 bvid 400；字幕 URL 白名单拒绝外域 / userinfo / 反斜杠与非 ASCII
@@ -546,7 +555,7 @@ TV 布局、改动 BTR 与音轨选择。
 - 偏好迁移与版本：v1 数字 `pinId` 迁移成字符串并可解析；`PREFS_VERSION = 2`、
   `CACHE_VERSION = 3`，版本不符的数据直接丢弃。
 - 阶梯 / 换源：本地优先、人工字幕、在线并行、AI 兜底；换源菜单六个来源项与 per-source
-  `matched`；5 分钟快照复用。
+  `matched`；在线可用性逐来源现算（命中搜索缓存时零额外请求），B 站条目复用 5 分钟快照。
 
 ## 已实现文件索引
 

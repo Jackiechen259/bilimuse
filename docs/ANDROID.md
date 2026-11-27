@@ -397,8 +397,8 @@ MediaController ──(timeline / shuffle 变化)──> PlayerController.queue
   工具行同时显示来源标签与 LRCLIB 匹配到的歌名 / 歌手。
 - 换源：工具行「换源」用 `ModalBottomSheet` 列出 `LyricsRepository.sources()` 的各来源可用性
   （含「自动匹配」）；选 `bili` / `local` / `demo` 调 `setPin()` 后重新解析，选 LRCLIB 候选走
-  `useCandidate()`，「自动匹配」清掉 pin。解析后 5 分钟内换源面板复用解析快照，不再重复请求
-  B 站 / LRCLIB。
+  `useCandidate()`，「自动匹配」清掉 pin。解析后 5 分钟内换源面板复用 B 站字幕探测快照，
+  在线来源逐来源现算但命中搜索缓存，通常不再重复请求 B 站 / LRCLIB / 网易云 / QQ。
 - 搜索：工具行「搜索」弹对话框，预填 `LyricsMatch.searchQuery()` 清洗后的歌名 / 歌手，输入
   防抖 400ms 查 `LyricsRepository.search()`，点某条候选 `useCandidate()` 并立即刷新。
 - 导入：`ActivityResultContracts.OpenDocument` 拉起系统文件选择器（`text/plain` 优先，兼容

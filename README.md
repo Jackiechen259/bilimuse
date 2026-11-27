@@ -254,10 +254,10 @@ bilimuse/
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest -q      # 231 passed（共收集 232 个用例；1 个既有的平台相关失败）
+.venv/bin/python -m pytest -q      # 247 passed（共收集 248 个用例；1 个既有的平台相关失败）
 ```
 
-歌词功能与匹配优化相关共 186 个 Python 用例，全部离线（FakeBili / monkeypatch），见
+歌词功能与匹配优化相关共 202 个 Python 用例，全部离线（FakeBili / monkeypatch），见
 `tests/test_lyrics.py` / `tests/test_lyrics_api.py` / `tests/test_lyrics_offset.py` /
 `tests/test_lyrics_providers.py`。本机 Windows 上除既有的
 `test_launcher.py::test_port_conflict_raises`（`SO_REUSEADDR` 的平台语义差异，与歌词无关）外，

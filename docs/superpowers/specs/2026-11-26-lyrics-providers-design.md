@@ -116,13 +116,16 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
   "req": {
     "method": "GetPlayLyricInfo",
     "module": "music.musichallSong.PlayLyricInfo",
-    "param": {"songMid": "<mid>", "songID": <id>, "format": 1}
+    "param": {"songMid": "<mid>", "format": 1}
   }
 }
 ```
 
 `req.data.lyric` 是 base64 编码的 UTF-8 LRC，解码后再交给现有解析器。
-`req.data.trans`（翻译）不读取。`retcode != 0` 或歌词为空视为没有歌词。
+`req.data.trans`（翻译）不读取。歌词为空视为没有歌词；当前**不判断** `req.retcode`。
+
+**`songID` 不需要**：2026-11-27 对 `u.y.qq.com` 实测，仅凭 `songMid` + `format`
+的 payload 返回了 1440 字符的 LRC，因此不查询 / 不携带 `songID`。
 
 实测 QQ 偶尔对单关键词返回空列表，因此每个来源会尝试 2–3 个查询关键词。
 
