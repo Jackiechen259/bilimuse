@@ -100,7 +100,7 @@ class LyricsRepositoryTest {
     }
 
     @Test
-    fun searchMapsAtMostTenCandidates() {
+    fun searchMapsAtMostFiveCandidatesPerSource() {
         val records = JsonArray(
             (1..12).map { id ->
                 recordJson(id = id.toLong(), syncedLyrics = null, plainLyrics = "纯文本歌词")
@@ -108,7 +108,7 @@ class LyricsRepositoryTest {
         )
         respond { json(records) }
         val candidates = runBlocking { repository().search("夜航星 不才") }
-        assertEquals(10, candidates.size)
+        assertEquals(5, candidates.size)
         assertEquals("1", candidates[0].id)
         assertEquals("夜航星", candidates[0].track)
         assertEquals("不才", candidates[0].artist)
@@ -131,6 +131,26 @@ class LyricsRepositoryTest {
     }
 
     @Test
+    fun searchGroupsSources() {
+        settings = EngineSettings(lyricsBili = false)
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/api/search" -> json(JsonArray(listOf(recordJson())))
+                "/api/search/get" -> MockResponse().setBody(
+                    """
+                    {"result":{"songs":[{"id":1910486894,"name":"夜航星","artists":[{"name":"不才"}],
+                    "album":{"name":"夜航星"},"duration":304000}]}}
+                    """.trimIndent(),
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val items = runBlocking { repository(providers = testProviders()).search("夜航星") }
+        assertEquals(listOf("lrclib", "netease"), items.map { it.source })
+        assertTrue(items.all { it.id.isNotEmpty() })
+    }
+
+    @Test
     fun useCandidateLocksPinnedLrclibId() {
         respond { request ->
             when (request.requestUrl!!.encodedPath) {
@@ -139,7 +159,18 @@ class LyricsRepositoryTest {
             }
         }
         val repo = repository()
-        val used = runBlocking { repo.useCandidate(bvid, 42L) }
+        val used = runBlocking {
+            repo.useCandidate(
+                bvid,
+                LyricsCandidate(
+                    source = "lrclib",
+                    id = "42",
+                    track = "夜航星",
+                    artist = "不才",
+                    duration = 304,
+                ),
+            )
+        }
         assertEquals("ok", used.status)
         assertEquals("lrclib", used.source)
         assertEquals("42", used.meta.matched?.id)
@@ -150,6 +181,68 @@ class LyricsRepositoryTest {
         assertEquals("42", pinned.meta.matched?.id)
         val paths = (1..server.requestCount).map { server.takeRequest().requestUrl!!.encodedPath }
         assertEquals(listOf("/api/get/42", "/api/get/42"), paths)
+    }
+
+    @Test
+    fun pinNeteaseByStringIdReturnsCachedLyrics() {
+        settings = EngineSettings(lyricsBili = false)
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/api/song/lyric" -> MockResponse().setBody(
+                    """{"lrc":{"lyric":"[00:12.00]执念的鱼\n[00:15.00]我"}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = repository(providers = testProviders())
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_NETEASE,
+            LyricsCandidate(
+                source = LyricsRepository.SOURCE_NETEASE,
+                id = "1910486894",
+                track = "夜航星",
+                artist = "不才",
+                duration = 304,
+            ),
+        )
+        val result = runBlocking { repo.resolve(bvid, "", "", 0) }
+        assertEquals("ok", result.status)
+        assertEquals("netease", result.source)
+        assertEquals("1910486894", result.meta.matched?.id)
+    }
+
+    @Test
+    fun migratesV1PrefsFromDiskAndResolvesNumericPinId() {
+        settings = EngineSettings(lyricsBili = false)
+        // v1 偏好：没有 offsetMode，pinId 还是数字。
+        File(configDir, "$bvid.json").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """{"offsetMs":1500,"pinSource":"lrclib","pinId":42,"v":1}""",
+                Charsets.UTF_8,
+            )
+        }
+        respond { request ->
+            when (request.requestUrl!!.encodedPath) {
+                "/api/get/42" -> json(recordJson(id = 42L))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = repository()
+
+        val prefs = repo.preferences(bvid)
+        assertEquals("42", prefs.pinId)
+        assertEquals(1500L, prefs.offsetMs)
+        assertEquals("manual", prefs.offsetMode)
+        assertEquals(2, prefs.v)
+
+        val result = runBlocking { repo.resolve(bvid, "夜航星", "不才", 304) }
+        assertEquals("ok", result.status)
+        assertEquals("lrclib", result.source)
+        assertEquals("42", result.meta.matched?.id)
+        assertEquals(1500L, result.offsetMs)
+        assertTrue("迁移后必须按 pin 解析锁定的数字 id", drainPaths().contains("/api/get/42"))
     }
 
     @Test
@@ -164,7 +257,11 @@ class LyricsRepositoryTest {
         drainPaths()
 
         // 用户锁定另一条候选后，缓存不能遮蔽 pin：必须真的去取锁定的 id。
-        repo.setPin(bvid, LyricsRepository.SOURCE_LRCLIB, 42L)
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_LRCLIB,
+            LyricsCandidate(source = "lrclib", id = "42", track = "夜航星", artist = "不才", duration = 304),
+        )
         respond { request ->
             when (request.requestUrl!!.encodedPath) {
                 "/api/get/42" -> json(recordJson(id = 42L))
@@ -185,7 +282,11 @@ class LyricsRepositoryTest {
             .build()
         val repo = repository(lrclibClient = fastClient)
         val pinnedBvid = "BV1zz411c7mF"
-        repo.setPin(pinnedBvid, LyricsRepository.SOURCE_LRCLIB, 42L)
+        repo.setPin(
+            pinnedBvid,
+            LyricsRepository.SOURCE_LRCLIB,
+            LyricsCandidate(source = "lrclib", id = "42", track = "夜航星", artist = "不才", duration = 304),
+        )
 
         // 锁定的 id 超时：降级为 none，但绝不能把这个降级结果写进缓存。
         respond { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
@@ -686,7 +787,10 @@ class LyricsRepositoryTest {
         )
         respond { json(JsonArray(listOf(recordJson()))) }
         val items = runBlocking { repository().sources(bvid, "夜航星", "不才", 304) }
-        assertEquals(listOf("local", "bili", "lrclib", "demo"), items.map { it.source })
+        assertEquals(
+            listOf("local", "bili", "lrclib", "netease", "qq", "demo"),
+            items.map { it.source },
+        )
         assertTrue(items[0].available)
         assertEquals("本地歌词", items[0].label)
         assertTrue(items[1].available)
@@ -695,7 +799,10 @@ class LyricsRepositoryTest {
         assertTrue(items[2].available)
         assertEquals("LRCLIB", items[2].label)
         assertEquals("夜航星", items[2].matched?.track)
+        assertEquals("lrclib", items[2].matched?.source)
         assertFalse(items[3].available)
+        assertFalse(items[4].available)
+        assertFalse(items[5].available)
     }
 
     @Test
@@ -1021,7 +1128,12 @@ class LyricsRepositoryTest {
                 MockResponse().setResponseCode(404)
             }
         }
-        val result = runBlocking { repository().useCandidate(bvid, 42L) }
+        val result = runBlocking {
+            repository().useCandidate(
+                bvid,
+                LyricsCandidate(source = "lrclib", id = "42", track = "夜航星", artist = "不才", duration = 304),
+            )
+        }
         assertEquals("ok", result.status)
         assertEquals("关闭 B 站字幕后不应为校准下载字幕", 0, fakeBili.totalCalls)
     }
@@ -1038,7 +1150,11 @@ class LyricsRepositoryTest {
             }
         }
         val repo = repository()
-        repo.setPin(bvid, LyricsRepository.SOURCE_LRCLIB, 42L)
+        repo.setPin(
+            bvid,
+            LyricsRepository.SOURCE_LRCLIB,
+            LyricsCandidate(source = "lrclib", id = "42", track = "夜航星", artist = "不才", duration = 304),
+        )
         val result = runBlocking { repo.resolve(bvid, "夜航星", "不才", 304) }
         assertEquals("ok", result.status)
         assertEquals(0, fakeBili.totalCalls)

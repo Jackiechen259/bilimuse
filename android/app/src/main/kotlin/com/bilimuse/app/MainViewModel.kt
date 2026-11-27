@@ -953,6 +953,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_lyrics.value.open) startLyricsLoad(refresh = true)
     }
 
+    /** 网易云音乐开关；改动后若歌词正开着，按新设置重新解析一次。 */
+    fun setLyricsNetease(enabled: Boolean) {
+        if (settingsStore.settings.value.lyricsNetease == enabled) return
+        settingsStore.setLyricsNetease(enabled)
+        if (_lyrics.value.open) startLyricsLoad(refresh = true)
+    }
+
+    /** QQ 音乐开关。 */
+    fun setLyricsQq(enabled: Boolean) {
+        if (settingsStore.settings.value.lyricsQq == enabled) return
+        settingsStore.setLyricsQq(enabled)
+        if (_lyrics.value.open) startLyricsLoad(refresh = true)
+    }
+
     // ------------------------------------------------------------------ 歌词
 
     /** 顶栏「词」按钮：打开 / 收起歌词视图。 */
@@ -1043,7 +1057,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** LRCLIB 歌词搜索（最多 10 条）；关闭在线来源时仓库直接返回空列表。 */
+    /** 在线歌词搜索（LRCLIB / 网易云 / QQ，按来源分组，每组最多 5 条）；关闭在线来源时返回空。 */
     suspend fun searchLyrics(query: String): List<LyricsCandidate> {
         // 演示曲目的歌词是固定常量：不联网，也不允许被换成在线歌词。
         if (LyricsRepository.isDemoBvid(playerState.value.bvid) || registry.demoMode) {
@@ -1062,7 +1076,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 采用某条搜索结果的 LRCLIB 候选：仓库会写入 `pinSource=lrclib` 并锁定该 id，
+     * 采用某条搜索结果的候选：仓库会写入对应来源的 pin 并锁定该 id，
      * 之后这首歌（包括切歌回来）都会优先用这条歌词。
      */
     fun useLyricsCandidate(candidate: LyricsCandidate) {
@@ -1072,7 +1086,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val token = beginLyricsLoad()
         lyricsJob = viewModelScope.launch {
             val result = try {
-                candidate.id.toLongOrNull()?.let { lyricsRepository.useCandidate(bvid, it) }
+                lyricsRepository.useCandidate(bvid, candidate)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1085,7 +1099,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 换源：写 `pinSource` 偏好后强制重解析（必须绕过抓取缓存，缓存命中会排在 pin 之前）。
      *
-     * - `lrclib` 有候选 id 时走 [LyricsRepository.useCandidate]（内部会写 pin 并缓存）；
+     * - `lrclib` / `netease` / `qq` 有候选时走 [LyricsRepository.useCandidate]（内部会写 pin 并缓存）；
      * - `bili` 用 [LyricsRepository.setPin] 锁来源（人工优先、AI 兜底）；
      * - `local` / `demo` 也写 pin；
      * - 其它（工具行的「自动」项）传 `null` 回到自动阶梯。
@@ -1099,10 +1113,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lyricsJob = viewModelScope.launch {
             val result = try {
                 when (option.source) {
-                    LyricsRepository.SOURCE_LRCLIB -> {
-                        val id = option.matched?.id?.toLongOrNull()
-                        if (id != null) {
-                            lyricsRepository.useCandidate(bvid, id)
+                    LyricsRepository.SOURCE_LRCLIB,
+                    LyricsRepository.SOURCE_NETEASE,
+                    LyricsRepository.SOURCE_QQ,
+                    -> {
+                        val matched = option.matched
+                        if (matched != null) {
+                            lyricsRepository.useCandidate(
+                                bvid,
+                                LyricsCandidate(
+                                    source = option.source,
+                                    id = matched.id,
+                                    track = matched.track,
+                                    artist = matched.artist,
+                                    duration = matched.duration,
+                                ),
+                            )
                         } else {
                             lyricsRepository.setPin(bvid, null)
                             resolveLyrics(snapshot, refresh = true)
