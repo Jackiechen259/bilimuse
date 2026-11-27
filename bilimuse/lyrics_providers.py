@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import re
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -69,6 +70,9 @@ class LyricsProvider(Protocol):
 def valid_source_id(source: str, value: Any) -> bool:
     text = str(value or "")
     if source in {"lrclib", "netease"}:
+        return bool(NETEASE_ID_RE.match(text))
+    if source == "bili":
+        # B 站字幕轨道 id 是整数，非数字会在解析时 int() 失败、污染整轮解析。
         return bool(NETEASE_ID_RE.match(text))
     if source == "qq":
         return bool(QQ_MID_RE.match(text))
@@ -282,8 +286,9 @@ class QQMusicProvider:
         if not isinstance(encoded, str) or not encoded.strip():
             return None
         try:
-            raw = base64.b64decode(encoded, validate=False)
-        except (ValueError, TypeError) as exc:
+            # 严格解码：非法字符 / 填充错误直接判为本轮不可用，不做静默容错。
+            raw = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError, TypeError) as exc:
             raise ProviderError("QQ 音乐歌词解码失败") from exc
         text = raw.decode("utf-8", errors="replace").strip()
         return text or None
