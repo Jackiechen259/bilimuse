@@ -708,6 +708,37 @@ async def test_sources_lists_netease_and_qq(tmp_path, monkeypatch):
     assert by_source["qq"]["available"] is False
 
 
+async def test_sources_probe_respects_online_search_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(lyrics, "ONLINE_SEARCH_BUDGET", 0.05)
+    slow = _SlowSearchFakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        delay=1.0,
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 304)],
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=slow, qq=qq)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    started = time.monotonic()
+    items = await service.sources(
+        "BV1xx411c7mD", title="夜航星 - 不才", upper="不才", duration=304
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5  # 远小于慢来源的 1s
+    by_source = {item["source"]: item for item in items}
+    assert by_source["qq"]["available"] is True
+    assert by_source["netease"]["available"] is False
+    await _cancel_inflight(service)
+
+
 # ---------------------------------------------------------------- 来源开关
 
 

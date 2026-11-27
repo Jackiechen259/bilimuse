@@ -2295,6 +2295,7 @@ class LyricsService:
 
         与 ``_search_all_online`` 的全局 top-N 不同：每个来源独立排名，全局排序在前 5
         之外的来源也能正确显示为可用。全部走搜索缓存；单个来源失败只让它显示不可用。
+        各来源并行探测，整体受 ``ONLINE_SEARCH_BUDGET`` 约束，慢来源不会拖住换源面板。
         """
         matched: dict[str, dict[str, Any]] = {}
         if not candidates or not config.settings.lyrics_online:
@@ -2338,11 +2339,24 @@ class LyricsService:
         plan: list[tuple[str, Any]] = [("lrclib", lrclib_best())]
         for source, provider in self._enabled_providers().items():
             plan.append((source, provider_best(source, provider)))
-        results = await asyncio.gather(
-            *(coro for _source, coro in plan), return_exceptions=True
+        tasks: list[tuple[str, asyncio.Task[dict[str, Any] | None]]] = [
+            (source, asyncio.create_task(coro)) for source, coro in plan
+        ]
+        done, pending = await asyncio.wait(
+            [task for _source, task in tasks], timeout=ONLINE_SEARCH_BUDGET
         )
-        for (source, _coro), record in zip(plan, results):
-            if isinstance(record, BaseException) or record is None:
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for source, task in tasks:
+            if task not in done:
+                continue
+            try:
+                record = task.result()
+            except Exception:
+                continue
+            if record is None:
                 continue
             matched[source] = _matched(record)
         return matched
