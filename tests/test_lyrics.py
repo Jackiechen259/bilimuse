@@ -917,7 +917,7 @@ def test_update_prefs_offset_mode_roundtrip(service):
         service.update_prefs(BV, offset_mode="bogus")
 
 
-async def test_sources_reuse_resolve_snapshot(service, monkeypatch):
+async def test_sources_probe_uses_search_cache(service, monkeypatch):
     fake = FakeBili(
         tracks=[AI_TRACK], bodies={AI_TRACK["url"]: calibration_body(0.0)}
     )
@@ -933,8 +933,9 @@ async def test_sources_reuse_resolve_snapshot(service, monkeypatch):
     search_calls = calls["n"]
     bili_calls = len(fake.calls)
 
-    # 换源面板即使拿到不同的标题文案，也应复用刚解析出的快照
-    items = await service.sources(BV, title="完全不同的标题", duration=304)
+    # 换源面板逐来源现算可用性，但同一组查询走搜索缓存，不应再次请求网络；
+    # B 站字幕类型仍复用刚解析出的快照，也不再探测字幕轨。
+    items = await service.sources(BV, title="夜航星 - 不才", duration=304)
     by_source = {item["source"]: item for item in items}
     assert by_source["lrclib"]["available"] is True
     assert calls["n"] == search_calls

@@ -358,6 +358,34 @@ def test_prefs_accept_bili_pin_without_id(api):
     assert resp.json()["pin"] == {"source": "bili", "id": None}
 
 
+def test_prefs_reject_non_numeric_bili_pin(api):
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/prefs", json={"pin_source": "bili", "pin_id": "abc"}
+    )
+    assert resp.status_code == 400
+
+
+def test_pinned_bili_numeric_id_selects_track(api, monkeypatch):
+    resp = api.client.post(
+        f"/api/lyrics/{BV}/prefs", json={"pin_source": "bili", "pin_id": "11"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["pin"]["id"] == "11"
+
+    async def fake_tracks(bvid):
+        return [dict(AI_TRACK), dict(MANUAL_TRACK)]
+
+    async def fake_download(track):
+        assert track["id"] == 11
+        return [lyrics.LyricLine(1.0, "人工歌词")], "manual"
+
+    monkeypatch.setattr(api.svc, "_fetch_bili_tracks", fake_tracks)
+    monkeypatch.setattr(api.svc, "_download_subtitle", fake_download)
+    data = api.client.get(f"/api/lyrics/{BV}").json()
+    assert data["status"] == "ok"
+    assert data["source"] == "bili"
+
+
 def test_prefs_accepts_string_pin_id(api):
     resp = api.client.post(
         f"/api/lyrics/{BV}/prefs",
@@ -521,6 +549,42 @@ def test_search_returns_source_field(api):
     items = resp.json()["items"]
     assert items[0]["source"] == "lrclib"
     assert items[0]["id"] == "31664182"
+
+
+def test_search_keeps_partial_sources_when_one_provider_fails(api, monkeypatch):
+    """一个在线来源失败只少一组，其他来源的搜索结果照常返回。"""
+    monkeypatch.setattr(config.settings, "lyrics_netease", True)
+    monkeypatch.setattr(config.settings, "lyrics_qq", True)
+
+    class FailingProvider:
+        source = "netease"
+
+        async def search(self, keyword):
+            raise RuntimeError("boom")
+
+    class WorkingProvider:
+        source = "qq"
+
+        async def search(self, keyword):
+            return [
+                lyrics.ProviderTrack(
+                    source="qq",
+                    id="001HGu5r2X2t6f",
+                    track="夜航星",
+                    artist="不才",
+                    duration=303,
+                )
+            ]
+
+    async def fake_search(params):
+        return [record()]
+
+    api.svc.providers["netease"] = FailingProvider()
+    api.svc.providers["qq"] = WorkingProvider()
+    monkeypatch.setattr(api.svc, "_fetch_search", fake_search)
+
+    items = api.client.get("/api/lyrics/search", params={"q": "夜航星"}).json()["items"]
+    assert [item["source"] for item in items] == ["lrclib", "qq"]
 
 
 def test_use_lrclib_candidate(api, monkeypatch):

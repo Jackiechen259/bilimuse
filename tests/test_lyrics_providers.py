@@ -179,6 +179,23 @@ async def test_qq_empty_lyric_is_none():
     assert text is None
 
 
+async def test_qq_lyric_ignores_retcode():
+    """实现不判断 req.retcode：只要 lyric 有内容就返回。"""
+    lrc = "[00:01.00]夜航星"
+    encoded = base64.b64encode(lrc.encode("utf-8")).decode("ascii")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"req": {"code": 1000, "data": {"lyric": encoded}}}
+        )
+
+    async with make_client(handler) as client:
+        text = await providers.QQMusicProvider(client).lyric(
+            providers.ProviderTrack(source="qq", id="001HGu5r2X2t6f", track="夜航星")
+        )
+    assert text == lrc
+
+
 def test_search_keywords_are_deduped_and_capped():
     keywords = providers.search_keywords(
         [("夜航星", "不才"), ("不才", "夜航星")],
@@ -191,8 +208,77 @@ def test_valid_source_id():
     assert providers.valid_source_id("lrclib", "31664182")
     assert providers.valid_source_id("netease", "1910486894")
     assert providers.valid_source_id("qq", "001HGu5r2X2t6f")
+    assert providers.valid_source_id("bili", "11")
+    assert not providers.valid_source_id("bili", "abc")
     assert not providers.valid_source_id("qq", "../../etc")
     assert not providers.valid_source_id("netease", "abc")
+
+
+async def test_provider_requests_use_expected_host_and_user_agent():
+    async def netease_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "music.163.com"
+        assert request.headers["user-agent"] == providers.config.UA
+        return httpx.Response(200, json={"result": {"songs": []}})
+
+    async with make_client(netease_handler) as client:
+        assert await providers.NeteaseProvider(client).search("夜航星") == []
+
+    async def qq_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "u.y.qq.com"
+        assert request.headers["user-agent"] == providers.config.UA
+        assert request.headers["content-type"] == "application/json"
+        return httpx.Response(200, json={})
+
+    async with make_client(qq_handler) as client:
+        assert await providers.QQMusicProvider(client).search("夜航星") == []
+
+
+async def test_provider_rejects_oversized_response():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b" " * (providers.MAX_PROVIDER_BYTES + 1))
+
+    async with make_client(handler) as client:
+        with pytest.raises(providers.ProviderError):
+            await providers.NeteaseProvider(client).search("夜航星")
+
+
+async def test_provider_rejects_invalid_json():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"<html>not json</html>")
+
+    async with make_client(handler) as client:
+        with pytest.raises(providers.ProviderError):
+            await providers.NeteaseProvider(client).search("夜航星")
+        with pytest.raises(providers.ProviderError):
+            await providers.QQMusicProvider(client).search("夜航星")
+
+
+async def test_provider_lyric_rejects_invalid_id():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("非法 id 不应发出请求")
+
+    async with make_client(handler) as client:
+        with pytest.raises(providers.ProviderError):
+            await providers.NeteaseProvider(client).lyric(
+                providers.ProviderTrack(source="netease", id="abc", track="夜航星")
+            )
+        with pytest.raises(providers.ProviderError):
+            await providers.QQMusicProvider(client).lyric(
+                providers.ProviderTrack(source="qq", id="../../etc", track="夜航星")
+            )
+
+
+async def test_qq_invalid_base64_raises_provider_error():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"req": {"code": 0, "data": {"lyric": "!!!not-base64!!!"}}}
+        )
+
+    async with make_client(handler) as client:
+        with pytest.raises(providers.ProviderError):
+            await providers.QQMusicProvider(client).lyric(
+                providers.ProviderTrack(source="qq", id="001HGu5r2X2t6f", track="夜航星")
+            )
 
 
 from bilimuse import config, lyrics
@@ -261,6 +347,29 @@ async def test_online_merge_prefers_higher_score_across_sources(tmp_path, monkey
     assert result["meta"]["matched"]["source"] == "netease"
     assert result["meta"]["available"]["netease"] is True
     assert netease.lyric_ids == ["1"]
+
+
+async def test_provider_falls_back_to_other_keywords(tmp_path, monkeypatch):
+    class KeywordFallbackProvider(FakeProvider):
+        async def search(self, keyword: str):
+            self.searches.append(keyword)
+            if keyword == "夜航星 不才":
+                return []
+            return [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)]
+
+    provider = KeywordFallbackProvider("qq", lyric_text="[00:01.00]夜航星")
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, qq=provider)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["status"] == "ok"
+    assert result["source"] == "qq"
+    assert "夜航星 不才" in provider.searches
+    assert any(keyword != "夜航星 不才" for keyword in provider.searches)
 
 
 async def test_online_skips_all_providers_when_manual_subtitle_exists(tmp_path, monkeypatch):
@@ -334,6 +443,71 @@ async def _cancel_inflight(service) -> None:
         task.cancel()
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
+
+
+class _ConcurrencyTrackingProvider(FakeProvider):
+    """记录 search 的最大并发数。"""
+
+    def __init__(self, source, tracks=(), lyric_text=None):
+        super().__init__(source, tracks, lyric_text)
+        self.active = 0
+        self.max_active = 0
+
+    async def search(self, keyword: str):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            return list(self.tracks)
+        finally:
+            self.active -= 1
+            self.searches.append(keyword)
+
+
+async def test_provider_search_concurrency_capped_at_two(tmp_path, monkeypatch):
+    provider = _ConcurrencyTrackingProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=provider)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+    await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+
+    assert len(provider.searches) == 3  # 三个关键词都执行了
+    assert provider.max_active == 2  # 每个来源最多 2 个并发请求
+
+
+async def test_search_keeps_other_sources_when_one_fails(tmp_path, monkeypatch):
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)],
+    )
+
+    async def lrclib(params):
+        return [
+            {
+                "id": 31664182,
+                "trackName": "夜航星",
+                "artistName": "不才",
+                "albumName": "",
+                "duration": 304,
+                "instrumental": False,
+                "syncedLyrics": "[00:01.00]夜航星",
+                "plainLyrics": "",
+            }
+        ]
+
+    service = online_service(
+        tmp_path, monkeypatch, netease=_TimeoutFakeProvider("netease"), qq=qq
+    )
+    monkeypatch.setattr(service, "_fetch_search", lrclib)
+
+    items = await service.search("夜航星")
+    assert [item["source"] for item in items] == ["lrclib", "qq"]
 
 
 async def test_provider_timeout_degrades_only_that_source(tmp_path, monkeypatch):
@@ -682,7 +856,44 @@ async def test_search_omits_disabled_provider(tmp_path, monkeypatch):
     assert qq.searches
 
 
-async def test_snapshot_keeps_all_online_matched_sources(tmp_path, monkeypatch):
+async def test_sources_reports_online_after_manual_subtitle_resolve(tmp_path, monkeypatch):
+    """人工字幕让解析提前结束后，换源菜单仍要报告各在线来源的命中。"""
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+    qq = FakeProvider(
+        "qq",
+        [provider_track("qq", "001HGu5r2X2t6f", "夜航星", "不才", 303)],
+        lyric_text="[00:01.00]夜航星",
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=netease, qq=qq)
+    service.bili = FakeBiliWithManual()
+    monkeypatch.setattr(config.settings, "lyrics_bili", True)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+
+    result = await service.resolve("BV1xx411c7mD", "夜航星 - 不才", "不才", 304)
+    assert result["source"] == "bili"
+    assert netease.searches == []  # 人工字幕存在时解析不请求在线来源
+
+    items = await service.sources(
+        "BV1xx411c7mD", title="夜航星 - 不才", upper="不才", duration=304
+    )
+    by_source = {item["source"]: item for item in items}
+    assert by_source["bili"]["available"] is True
+    assert by_source["netease"]["available"] is True
+    assert by_source["netease"]["matched"]["id"] == "1"
+    assert by_source["qq"]["available"] is True
+    assert by_source["qq"]["matched"]["id"] == "001HGu5r2X2t6f"
+
+
+async def test_sources_reports_all_matches_after_cached_resolve(tmp_path, monkeypatch):
+    """命中缓存后胜出集缩小，换源菜单仍按来源现算、报告全部匹配。"""
     netease = FakeProvider(
         "netease",
         [provider_track("netease", "1", "夜航星", "不才", 304)],
@@ -712,23 +923,37 @@ async def test_snapshot_keeps_all_online_matched_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_fetch_search", lrclib)
     bvid = "BV1xx411c7mD"
 
-    result = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
-    assert result["status"] == "ok"
+    first = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+    assert first["source"] == "lrclib"
+    second = await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+    assert second["meta"]["cached"] is True  # 第二次命中缓存，胜出集只剩 lrclib
 
-    snapshot = service._snapshot(bvid)
-    assert snapshot is not None
-    online_matched = snapshot["online_matched"]
-    assert set(online_matched) == {"lrclib", "netease", "qq"}
-    assert online_matched["lrclib"]["id"] == "31664182"
-    assert online_matched["netease"]["id"] == "1"
-    assert online_matched["qq"]["id"] == "001HGu5r2X2t6f"
-    assert bvid not in service._online_matched  # 已被快照消费
-
-    items = await service.sources(bvid, title="完全不同的标题", duration=304)
+    items = await service.sources(bvid, title="夜航星 - 不才", upper="不才", duration=304)
     by_source = {item["source"]: item for item in items}
     assert by_source["lrclib"]["available"] is True
     assert by_source["netease"]["available"] is True
     assert by_source["qq"]["available"] is True
+
+
+async def test_snapshot_no_longer_carries_online_matches(tmp_path, monkeypatch):
+    """快照只保留 B 站探测信息；在线可用性由 sources() 现算。"""
+    netease = FakeProvider(
+        "netease",
+        [provider_track("netease", "1", "夜航星", "不才", 304)],
+        lyric_text="[00:01.00]夜航星",
+    )
+
+    async def no_lrclib(params):
+        return []
+
+    service = online_service(tmp_path, monkeypatch, netease=netease)
+    monkeypatch.setattr(service, "_fetch_search", no_lrclib)
+    bvid = "BV1xx411c7mD"
+    await service.resolve(bvid, "夜航星 - 不才", "不才", 304)
+
+    snapshot = service._snapshot(bvid)
+    assert snapshot is not None
+    assert "online_matched" not in snapshot
 
 
 def test_update_prefs_normalizes_pin_metadata(tmp_path, monkeypatch):
