@@ -265,9 +265,9 @@ class LyricsMatchTest {
 
     @Test
     fun rankBreaksTiesByNumericId() {
-        // 打分元数据完全一致时，数字 id 按数值排序（"2" 在 "10" 前），与 Python 一致。
+        // 同一来源、打分元数据完全一致时，数字 id 按数值排序（"2" 在 "10" 前），与 Python 一致。
         val two = LyricsCandidate(
-            id = "2", track = "夜航星", artist = "不才", album = "",
+            source = "lrclib", id = "2", track = "夜航星", artist = "不才", album = "",
             duration = 304, instrumental = false, synced = true, hasLyrics = true,
         )
         val ten = two.copy(id = "10")
@@ -278,6 +278,36 @@ class LyricsMatchTest {
             304,
         )
         assertEquals(listOf("2", "10"), ranked.map { it.first.id })
+    }
+
+    @Test
+    fun rankBreaksExactTiesBySourcePriorityBeforeId() {
+        // 三家来源完全同分（score / synced / 时长一致）：来源优先级 LRCLIB > 网易云 > QQ，
+        // 且这一级排在 id 之前——id 故意反着给（QQ 最小、LRCLIB 最大），
+        // 若仍按 id 排序结果会是 "1","2","3"。
+        val qq = LyricsCandidate(
+            source = "qq", id = "1", track = "夜航星", artist = "不才", album = "",
+            duration = 304, instrumental = false, synced = true, hasLyrics = true,
+        )
+        val netease = qq.copy(source = "netease", id = "2")
+        val lrclib = qq.copy(source = "lrclib", id = "3")
+        val ranked = LyricsMatch.rank(
+            listOf(qq, netease, lrclib),
+            listOf(LyricsMatch.Query("夜航星", "不才")),
+            "",
+            304,
+        )
+        assertEquals(listOf("3", "2", "1"), ranked.map { it.first.id })
+
+        // 未知 / 空来源排在已知来源之后。
+        val unknown = qq.copy(source = "", id = "0")
+        val withUnknown = LyricsMatch.rank(
+            listOf(unknown, qq, netease, lrclib),
+            listOf(LyricsMatch.Query("夜航星", "不才")),
+            "",
+            304,
+        )
+        assertEquals(listOf("3", "2", "1", "0"), withUnknown.map { it.first.id })
     }
 
     @Test

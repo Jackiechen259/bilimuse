@@ -255,7 +255,7 @@ object LyricsMatch {
     /**
      * 过滤并排序在线候选（LRCLIB / 网易云 / QQ 用同一套打分跨来源排序）：排除器乐/伴奏、
      * 无歌词（[requireLyrics] 为 true 时）、歌手冲突、时长差 > 45s；
-     * 排序：总分降序 → 有同步歌词优先 → 时长更近 → id 小。
+     * 排序：总分降序 → 有同步歌词优先 → 时长更近 → 来源优先级（LRCLIB > 网易云 > QQ）→ id 小。
      *
      * 在线并行择优会传 `requireLyrics = false`：搜索结果可能还没带歌词，选中后再按 id 拉取。
      */
@@ -301,6 +301,7 @@ object LyricsMatch {
             compareByDescending<Triple<LyricsCandidate, MatchScore, Long>> { it.second.total }
                 .thenBy { if (it.first.synced) 0 else 1 }
                 .thenBy { it.third }
+                .thenBy { sourcePriority(it.first.source) }
                 .thenComparator { left, right -> compareIds(left.first.id, right.first.id) },
         )
         return ranked.map { it.first to it.second }
@@ -316,6 +317,17 @@ object LyricsMatch {
         rank(candidates, queries, upper, videoDurationSec).firstOrNull()
 
     // ------------------------------------------------------------ 内部工具
+
+    /**
+     * 与 Python `SOURCE_PRIORITY` 一致：完全同分时 LRCLIB > 网易云 > QQ，
+     * 未知 / 空来源排最后。只在 score、synced、时长差都相同时用于 tie-break。
+     */
+    private fun sourcePriority(source: String): Int = when (source) {
+        "lrclib" -> 0
+        "netease" -> 1
+        "qq" -> 2
+        else -> 9
+    }
 
     /**
      * 与 Python `_id_sort_key` 一致：纯数字 id 先按数值排序（`"2"` 在 `"10"` 前），
