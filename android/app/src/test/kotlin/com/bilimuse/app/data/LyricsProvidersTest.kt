@@ -79,6 +79,30 @@ class LyricsProvidersTest {
     }
 
     @Test
+    fun neteaseNolyricIsMiss() = runBlocking {
+        respond {
+            MockResponse().setBody("""{"nolyric":true,"lrc":{"lyric":"[00:01.00]夜航星"}}""")
+        }
+        assertNull(
+            NeteaseProvider(client(), base()).lyric(
+                ProviderTrack(source = "netease", id = "1", track = "夜航星"),
+            ),
+        )
+    }
+
+    @Test
+    fun neteaseUncollectedIsMiss() = runBlocking {
+        respond {
+            MockResponse().setBody("""{"uncollected":true,"lrc":{"lyric":"[00:01.00]夜航星"}}""")
+        }
+        assertNull(
+            NeteaseProvider(client(), base()).lyric(
+                ProviderTrack(source = "netease", id = "1", track = "夜航星"),
+            ),
+        )
+    }
+
+    @Test
     fun qqSearchNormalizesMid() = runBlocking {
         respond {
             MockResponse().setBody(

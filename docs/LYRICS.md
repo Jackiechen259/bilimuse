@@ -446,7 +446,8 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
   - `data/LyricsOffset.kt`：自动偏移校准纯函数（与 Python 同一套常量）；
   - `data/LyricsProviders.kt`：网易云 / QQ 非官方客户端（`NeteaseProvider` / `QQMusicProvider`）
     与 `ProviderTrack` / `LyricsProvider` / `providerKeywords`；响应体上限 4 MB、超时 6 秒、
-    QQ 歌词先 base64 解码；经独立的 `defaultProviderClient()` 发请求，与 B 站客户端隔离；
+    QQ 歌词先 base64 解码；每家 provider 各自持有一个独立的 `defaultProviderClient()`
+    （LRCLIB 另有自己的客户端，在线来源共三个客户端），与 B 站客户端完全隔离；
   - `data/LyricsRepository.kt`：来源阶梯、本地文件、缓存、并行 LRCLIB、B 站字幕、跨来源择优、
     per-source pin 与校准；
   - `data/BiliClient.kt`：`subtitleTracks(bvid, cid)`、`subtitleBody(url)`，带 URL 白名单。
@@ -473,7 +474,7 @@ POST https://u.y.qq.com/cgi-bin/musicu.fcg
 
 - 三家在线来源都只收到清洗后的歌名、歌手文本；**不发 bvid、不发用户 id / 账号信息、
   不发 B 站 Cookie**。
-- 在线来源使用独立的 HTTP 客户端（安卓端 LRCLIB 一个、网易云 / QQ 共用另一个），绝不与
+- 在线来源使用独立的 HTTP 客户端（安卓端 LRCLIB、网易云、QQ 各持一个，共三个），绝不与
   B 站客户端共用；网易云 / QQ 的 id 校验同样在客户端侧完成（`LyricsProviderIds`）。
 - LRCLIB：不发 Cookie、不发 Referer；User-Agent 为
   `BiliMuse/<VERSION> (https://github.com/Jackiechen259/bilimuse)`。
@@ -537,8 +538,9 @@ TV 布局、改动 BTR 与音轨选择。
 - provider 解析：网易云搜索结果（毫秒转秒、多歌手 `/` 拼接）、密文 / `nolyric` / `uncollected` /
   空歌词 → 未命中；QQ musicu 搜索（`mid`、`interval` 秒、多歌手）、base64 歌词解码、非法
   base64 / 空歌词 → 降级；非法 id 拒绝、超 4 MB 响应体拒绝、请求头 / Referer 校验。
-- 跨来源：三家合并后按统一分数排序、同分时 LRCLIB > 网易云 > QQ；搜索面板每来源 5 条 /
-  总计 15 条、单来源 6 秒预算、慢来源只丢自己；在线阶段整轮 7 秒、候选歌词单条 3 秒。
+- 跨来源：三家合并后按统一分数排序，完全同分时先按来源优先级（LRCLIB > 网易云 > QQ）
+  再按 id；搜索面板每来源 5 条 / 总计 15 条、慢来源只丢自己。在线搜索整轮 7 秒与前 5 条
+  候选各自 3 秒拉词预算是实现约定，其中搜索预算超时降级有覆盖，单条拉词预算暂无独立用例。
 - id / pin：候选、matched、pin 全为字符串；`lrclib` 数字 id 转字符串后仍能按 pin 解析；
   在线来源 pin 必须带候选且来源一致；关闭对应设置后 pin 与缓存都被跳过。
 - 偏好迁移与版本：v1 数字 `pinId` 迁移成字符串并可解析；`PREFS_VERSION = 2`、

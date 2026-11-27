@@ -630,6 +630,29 @@ class LyricsRepositoryTest {
         assertEquals("超过 6 小时应重新请求", planSize("夜航星 - 不才") * 2, server.requestCount)
     }
 
+    @Test
+    fun cacheWithMismatchedVersionIsDiscarded() {
+        settings = EngineSettings(lyricsBili = false)
+        // 直接写入一份旧结构版本（v2）的缓存：读取时必须整份丢弃并重新联网，
+        // 不能让旧结构里的歌词继续展示。
+        val stale = """
+            {"v":2,"cachedAt":$now,"result":{"status":"ok","source":"lrclib",
+            "lines":[{"timeMs":0,"text":"旧版本缓存"}]}}
+        """.trimIndent()
+        cacheDir.mkdirs()
+        File(cacheDir, "$bvid.json").writeText(stale, Charsets.UTF_8)
+
+        respond { json(JsonArray(listOf(recordJson()))) }
+        val result = runBlocking { repository().resolve(bvid, "夜航星 - 不才", "不才", 304) }
+        assertFalse("版本不符的缓存不能被命中", result.meta.cached)
+        assertEquals("执念的鱼", result.lines.first().text)
+        assertEquals(
+            "版本不符应重新请求",
+            planSize("夜航星 - 不才"),
+            server.requestCount,
+        )
+    }
+
     // ------------------------------------------------------------ B 站字幕
 
     @Test
