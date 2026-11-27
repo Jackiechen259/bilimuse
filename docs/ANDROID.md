@@ -72,8 +72,9 @@ android/
 │   │   ├── SettingsStore.kt   # BTR / 收藏夹显示设置持久化
 │   │   ├── LyricsModels.kt    # 歌词行 / 结果 / 候选 / UI 状态
 │   │   ├── LyricsLrc.kt       # LRC 解析与编码回退（纯 JVM，可单测）
-│   │   ├── LyricsMatch.kt     # 标题清洗、LRCLIB 候选与打分（纯 JVM，可单测）
-│   │   ├── LyricsRepository.kt# 来源阶梯、本地文件、缓存、B 站字幕、LRCLIB
+│   │   ├── LyricsMatch.kt     # 标题清洗、在线候选与打分（纯 JVM，可单测）
+│   │   ├── LyricsProviders.kt # 网易云 / QQ 非官方客户端与关键词
+│   │   ├── LyricsRepository.kt# 来源阶梯、本地文件、缓存、B 站字幕、在线择优
 │   │   ├── DemoCdn.kt         # 演示模式：合成 WAV + 限速 Interceptor
 │   │   ├── StreamRegistry.kt  # 30 分钟 / 48 条音轨缓存，懒解析
 │   │   └── update/            # GitHub Releases 自动更新（检查/下载/校验/安装）
@@ -329,7 +330,7 @@ APK 资产的选择规则：优先名字带 `universal` 的；其次没有 ABI �
 - 实时引擎指标：节点、并发、块进度、瞬时速度、对冲/重试次数
 - 播放页可隐藏 BTR 详情卡片（设置 → 播放页 →「显示 BTR 详情」）
 - 整页同步歌词：播放页顶部「词」按钮切换，自动跟随、点行 seek、±0.5s 偏移、导入 `.lrc`；
-  来源标注本地 / B 站字幕 / LRCLIB，来源阶梯与网页 / 桌面一致
+  来源标注本地 / B 站字幕 / LRCLIB / 网易云音乐 / QQ 音乐，来源阶梯与网页 / 桌面一致
 - 后台播放：锁屏、通知栏、耳机线控/蓝牙按键（MediaSession）
 - 演示模式：不登录也能跑通整条播放链路，每条连接限速 320 KB/s，可直观看到 BTR 与单连接的差别
 - GitHub Releases 自动更新：启动静默检查（可关）、设置页手动检查、下载进度、APK 完整性与签名校验后交给系统安装器
@@ -392,22 +393,25 @@ MediaController ──(timeline / shuffle 变化)──> PlayerController.queue
   「回到当前」，点它或切歌后恢复。
 - 点行 seek：同步歌词点任意一行跳到 `timeMs + offsetMs`；静态歌词（`synced=false`）不跟随、
   不显示偏移控件。
-- 偏移：步进 ±0.5s、范围 ±30s、可一键复位，按 bvid 持久化；LRCLIB 命中且本视频有字幕时
-  会自动校准整首偏移，工具行显示「自动校准」/「手动」徽标；复位并重新解析可恢复自动校准。
-  工具行同时显示来源标签与 LRCLIB 匹配到的歌名 / 歌手。
+- 偏移：步进 ±0.5s、范围 ±30s、可一键复位，按 bvid 持久化；在线来源（LRCLIB / 网易云 /
+  QQ）命中且本视频有字幕时会自动校准整首偏移，工具行显示「自动校准」/「手动」徽标；
+  复位并重新解析可恢复自动校准。工具行同时显示来源标签与匹配来源的歌名 / 歌手。
 - 换源：工具行「换源」用 `ModalBottomSheet` 列出 `LyricsRepository.sources()` 的各来源可用性
-  （含「自动匹配」）；选 `bili` / `local` / `demo` 调 `setPin()` 后重新解析，选 LRCLIB 候选走
-  `useCandidate()`，「自动匹配」清掉 pin。解析后 5 分钟内换源面板复用 B 站字幕探测快照，
-  在线来源逐来源现算但命中搜索缓存，通常不再重复请求 B 站 / LRCLIB / 网易云 / QQ。
+  （含「自动匹配」）；选 `bili` / `local` / `demo` 调 `setPin()` 后重新解析，选在线候选
+  （LRCLIB / 网易云 / QQ）走 `useCandidate()`，「自动匹配」清掉 pin。解析后 5 分钟内换源面板
+  复用 B 站字幕探测快照，在线来源逐来源现算但命中搜索缓存，通常不再重复请求
+  B 站 / LRCLIB / 网易云 / QQ。
 - 搜索：工具行「搜索」弹对话框，预填 `LyricsMatch.searchQuery()` 清洗后的歌名 / 歌手，输入
   防抖 400ms 查 `LyricsRepository.search()`，点某条候选 `useCandidate()` 并立即刷新。
 - 导入：`ActivityResultContracts.OpenDocument` 拉起系统文件选择器（`text/plain` 优先，兼容
   没有 MIME 的 `.lrc`），读成文本交给 ViewModel，按 UTF-8 写进应用私有目录。
-- 设置：设置 → 歌词 →「在线匹配歌词」（`lyricsOnline`）与「读取 B 站字幕」（`lyricsBili`）
-  两个开关；关闭后对应来源直接跳过，本地 LRC 与演示歌词不受影响。
+- 设置：设置 → 歌词 →「在线匹配歌词」（`lyricsOnline`，LRCLIB / 网易云 / QQ 的总开关）、
+  「网易云音乐」（`lyricsNetease`）、「QQ 音乐」（`lyricsQq`）与「读取 B 站字幕」（`lyricsBili`）
+  四个开关；关闭后对应来源直接跳过，本地 LRC 与演示歌词不受影响。
 - 演示模式（`DEMO0001..3`）显示与网页 / 桌面同一份演示歌词，不联网。
 - 数据层 `LyricsRepository` 与网页 / 桌面共用同一套来源阶梯（本地 LRC → pin → B 站人工字幕
-  → LRCLIB → B 站 AI 字幕 → 无）和清洗 / 打分规则，细节见 [LYRICS.md](LYRICS.md)。
+  → 在线并行择优（LRCLIB / 网易云 / QQ）→ B 站 AI 字幕 → 无）和清洗 / 打分规则，细节见
+  [LYRICS.md](LYRICS.md)。
 
 只在歌词视图打开时才解析（`MainViewModel.toggleLyrics` / `openLyrics`），切歌时若打开则重载，
 迟到回包按 `bvid` 丢弃；加载、没有歌词或出错都只显示空状态，不影响播放。

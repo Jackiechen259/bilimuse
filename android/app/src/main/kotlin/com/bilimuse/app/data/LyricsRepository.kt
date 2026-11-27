@@ -160,8 +160,8 @@ class LyricsRepository(
         val demo = isDemoBvid(bvid)
         val localAvailable = readLocal(bvid) != null
 
-        // 快照只复用 B 站字幕类型：在线可用性必须逐来源现算。
-        // 自动解析写进快照的只有胜出来源，直接沿用会让其它在线来源被误报为不可用。
+        // 快照只复用 B 站字幕探测结果（类型 / 轨道）；在线可用性必须逐来源现算，
+        // 快照里不保留任何在线匹配，避免把未命中的来源误报为可用或反之。
         val snapshot = snapshots[bvid]?.takeIf {
             it.expiresAt > clock() &&
                 it.online == settings.lyricsOnline &&
