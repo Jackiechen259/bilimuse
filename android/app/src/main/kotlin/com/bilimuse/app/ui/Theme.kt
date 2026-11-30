@@ -1,5 +1,6 @@
 package com.bilimuse.app.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -229,7 +231,47 @@ fun BiliMuseTheme(
     theme: AppTheme = AppTheme.INK,
     content: @Composable () -> Unit,
 ) {
-    val palette = paletteFor(theme)
+    val target = paletteFor(theme)
+    val motion = LocalMotion.current
+    val spec = motion.tween<Color>(MotionTokens.Base, easing = MotionEase.OutQuart)
+    val bg by animateColorAsState(target.bg, spec, label = "theme-bg")
+    val panel by animateColorAsState(target.panel, spec, label = "theme-panel")
+    val panel2 by animateColorAsState(target.panel2, spec, label = "theme-panel2")
+    val line by animateColorAsState(target.line, spec, label = "theme-line")
+    val lineSoft by animateColorAsState(target.lineSoft, spec, label = "theme-line-soft")
+    val lineStrong by animateColorAsState(target.lineStrong, spec, label = "theme-line-strong")
+    val text by animateColorAsState(target.text, spec, label = "theme-text")
+    val text2 by animateColorAsState(target.text2, spec, label = "theme-text2")
+    val muted by animateColorAsState(target.muted, spec, label = "theme-muted")
+    val faint by animateColorAsState(target.faint, spec, label = "theme-faint")
+    val pink by animateColorAsState(target.pink, spec, label = "theme-pink")
+    val pinkStrong by animateColorAsState(target.pinkStrong, spec, label = "theme-pink-strong")
+    val pinkText by animateColorAsState(target.pinkText, spec, label = "theme-pink-text")
+    val onPink by animateColorAsState(target.onPink, spec, label = "theme-on-pink")
+    val danger by animateColorAsState(target.danger, spec, label = "theme-danger")
+    val track by animateColorAsState(target.track, spec, label = "theme-track")
+    val selected by animateColorAsState(target.selected, spec, label = "theme-selected")
+
+    val palette = BiliPalette(
+        bg = bg,
+        panel = panel,
+        panel2 = panel2,
+        line = line,
+        lineSoft = lineSoft,
+        lineStrong = lineStrong,
+        text = text,
+        text2 = text2,
+        muted = muted,
+        faint = faint,
+        pink = pink,
+        pinkStrong = pinkStrong,
+        pinkText = pinkText,
+        onPink = onPink,
+        danger = danger,
+        track = track,
+        selected = selected,
+        isLight = target.isLight,
+    )
     MaterialTheme(
         colorScheme = schemeFor(palette),
         typography = AppTypography,

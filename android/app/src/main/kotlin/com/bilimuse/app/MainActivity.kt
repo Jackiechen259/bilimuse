@@ -48,9 +48,9 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            BiliMuseTheme(theme) {
-                // 用户设置与系统「移除动画」在这里合成；所有页面动效都读同一个 LocalMotion。
-                MotionProvider(userEnabled = settings.motionEnabled) {
+            // 用户设置与系统「移除动画」在这里合成；主题配色过渡和页面动效共用同一个 LocalMotion。
+            MotionProvider(userEnabled = settings.motionEnabled) {
+                BiliMuseTheme(theme) {
                     BiliMuseRoot(viewModel)
                 }
             }

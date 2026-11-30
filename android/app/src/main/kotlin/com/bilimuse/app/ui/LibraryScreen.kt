@@ -97,6 +97,7 @@ fun LibraryScreen(
     onFolderClick: (Folder) -> Unit,
     onSearchChange: (String) -> Unit,
     onPlay: (Int) -> Unit,
+    onTogglePlay: () -> Unit = {},
     onAccountClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onManageFolders: () -> Unit,
@@ -138,8 +139,10 @@ fun LibraryScreen(
 
         AnimatedVisibility(
             visible = searchOpen,
-            enter = fadeIn(motion.tween(MotionTokens.Fast)),
-            exit = fadeOut(motion.tween(MotionTokens.Fast)),
+            enter = fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+            exit = fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)) +
+                shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
         ) {
             OutlinedTextField(
                 value = state.search,
@@ -188,23 +191,46 @@ fun LibraryScreen(
         FolderHeader(state, onManageFolders)
 
         Box(Modifier.weight(1f)) {
-            when {
-                state.loading -> LoadingBox()
-                state.loadingTracks && state.tracks.isEmpty() -> LoadingList()
-                state.tracks.isEmpty() -> EmptyOrError(
-                    state = state,
-                    onLogin = onLoginClick,
-                    onDemo = onDemoClick,
-                    onRetry = onRetry,
-                    onManageFolders = onManageFolders,
-                )
-                else -> TrackList(
-                    state = state,
-                    player = player,
-                    listState = listState,
-                    onPlay = onPlay,
-                    onLoadMore = onLoadMore,
-                )
+            val stage = when {
+                state.loading -> 0
+                state.loadingTracks && state.tracks.isEmpty() -> 1
+                state.tracks.isEmpty() -> 2
+                else -> 3
+            }
+            AnimatedContent(
+                targetState = stage to state.selectedFolderId,
+                transitionSpec = {
+                    (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                        slideInVertically(
+                            initialOffsetY = { 12 },
+                            animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                        )).togetherWith(
+                        fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+                    )
+                },
+                label = "library-stage",
+                modifier = Modifier.fillMaxSize(),
+            ) { (currentStage, _) ->
+                when (currentStage) {
+                    0 -> LoadingBox()
+                    1 -> LoadingList()
+                    2 -> EmptyOrError(
+                        state = state,
+                        onLogin = onLoginClick,
+                        onDemo = onDemoClick,
+                        onRetry = onRetry,
+                        onManageFolders = onManageFolders,
+                        onClearSearch = { onSearchChange("") },
+                    )
+                    else -> TrackList(
+                        state = state,
+                        player = player,
+                        listState = listState,
+                        onPlay = onPlay,
+                        onTogglePlay = onTogglePlay,
+                        onLoadMore = onLoadMore,
+                    )
+                }
             }
         }
     }
@@ -322,7 +348,22 @@ private fun FolderChips(
     onFolderClick: (Folder) -> Unit,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val rowState = rememberLazyListState()
+    LaunchedEffect(selectedId, folders) {
+        val index = folders.indexOfFirst { it.id == selectedId }
+        if (index < 0) return@LaunchedEffect
+        val visible = rowState.layoutInfo.visibleItemsInfo
+        if (visible.none { it.index == index }) {
+            if (motion.enabled && visible.isNotEmpty()) {
+                rowState.animateScrollToItem(index)
+            } else {
+                rowState.scrollToItem(index)
+            }
+        }
+    }
     LazyRow(
+        state = rowState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -346,11 +387,14 @@ private fun FolderChips(
             )
             val lineAlpha by animateFloatAsState(
                 targetValue = if (selected) 1f else 0f,
-                animationSpec = motion.tween(MotionTokens.Fast),
+                animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
                 label = "chip-line",
             )
             Surface(
-                onClick = { onFolderClick(folder) },
+                onClick = {
+                    haptics.tick()
+                    onFolderClick(folder)
+                },
                 shape = RoundedCornerShape(2.dp),
                 color = container,
                 border = BorderStroke(1.dp, borderColor),
@@ -388,7 +432,11 @@ private fun FolderChips(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(2.dp)
-                            .background(BiliPinkStrong.copy(alpha = lineAlpha)),
+                            .graphicsLayer {
+                                scaleX = lineAlpha
+                                alpha = lineAlpha
+                            }
+                            .background(BiliPinkStrong),
                     )
                 }
             }
@@ -494,6 +542,7 @@ private fun EmptyOrError(
     onDemo: () -> Unit,
     onRetry: () -> Unit,
     onManageFolders: () -> Unit,
+    onClearSearch: () -> Unit,
 ) {
     Column(
         Modifier
@@ -571,6 +620,12 @@ private fun EmptyOrError(
                     style = MaterialTheme.typography.bodySmall,
                     color = BiliMuted,
                 )
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = onClearSearch,
+                    shape = RoundedCornerShape(2.dp),
+                    border = BorderStroke(1.dp, BiliLine),
+                ) { Text("清空搜索", color = BiliText) }
             } else if (state.demo) {
                 Text("演示音频准备中…", style = MaterialTheme.typography.bodyMedium, color = BiliMuted)
                 Spacer(Modifier.height(12.dp))
@@ -593,9 +648,11 @@ private fun TrackList(
     player: PlayerUiState,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onPlay: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
     onLoadMore: () -> Unit,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -613,12 +670,16 @@ private fun TrackList(
         }
         itemsIndexed(state.tracks, key = { _, item -> item.bvid }) { index, item ->
             val isCurrent = player.bvid == item.bvid
+            val resolving = state.resolvingBvid == item.bvid
             TrackRow(
                 item = item,
                 isCurrent = isCurrent,
                 isPlaying = isCurrent && player.isPlaying,
-                resolving = state.resolvingBvid == item.bvid,
-                onClick = { onPlay(index) },
+                resolving = resolving,
+                onClick = {
+                    haptics.tick()
+                    if (isCurrent && !resolving) onTogglePlay() else onPlay(index)
+                },
                 modifier = Modifier
                     .animateItem(
                         fadeInSpec = null,
@@ -686,10 +747,11 @@ private fun TrackRow(
     )
     val accentLine by animateFloatAsState(
         targetValue = if (isCurrent) 1f else 0f,
-        animationSpec = motion.tween(MotionTokens.Fast),
+        animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
         label = "track-accent",
     )
     val accentColor = BiliPinkStrong
+    val lineSoftColor = BiliLineSoft
     val trailing = when {
         resolving -> 1
         isCurrent -> 2
@@ -698,16 +760,23 @@ private fun TrackRow(
     Row(
         modifier
             .fillMaxWidth()
+            .background(background)
             .drawBehind {
+                val dividerH = 1.dp.toPx()
+                drawRect(
+                    color = lineSoftColor,
+                    topLeft = Offset(0f, size.height - dividerH),
+                    size = Size(size.width, dividerH),
+                )
                 if (accentLine > 0.001f) {
+                    val h = size.height * accentLine
                     drawRect(
                         color = accentColor.copy(alpha = accentLine),
-                        topLeft = Offset.Zero,
-                        size = Size(2.dp.toPx(), size.height),
+                        topLeft = Offset(0f, (size.height - h) / 2f),
+                        size = Size(2.dp.toPx(), h),
                     )
                 }
             }
-            .background(background)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

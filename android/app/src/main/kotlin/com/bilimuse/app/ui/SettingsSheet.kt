@@ -1,8 +1,14 @@
 package com.bilimuse.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,11 +41,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +90,13 @@ fun SettingsSheet(
     onCheckUpdate: () -> Unit,
     onOpenUpdate: () -> Unit,
 ) {
+    val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val btrAlpha by animateFloatAsState(
+        targetValue = if (settings.btrEnabled) 1f else 0.45f,
+        animationSpec = motion.tween(MotionTokens.Fast),
+        label = "btr-options-alpha",
+    )
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -126,61 +142,75 @@ fun SettingsSheet(
             )
 
             Spacer(Modifier.height(10.dp))
-            Text(
-                "并发数",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(2, 4, 8, 12, 16, 24).forEach { value ->
-                    FilterChip(
-                        selected = settings.concurrency == value,
-                        onClick = { onConcurrency(value) },
-                        enabled = settings.btrEnabled,
-                        label = { Text("$value") },
-                        shape = RoundedCornerShape(2.dp),
-                        border = BorderStroke(1.dp, if (settings.concurrency == value) BiliPinkStrong else BiliLine),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BiliSelected,
-                            selectedLabelColor = BiliPinkText,
-                        ),
-                    )
-                }
-            }
-            Text(
-                "线路快时自动降并发，遇慢块再拉满",
-                style = MaterialTheme.typography.bodySmall,
-                color = BiliMuted,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "分块大小",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(256 * 1024 to "256 KB", 512 * 1024 to "512 KB", 1024 * 1024 to "1 MB")
-                    .forEach { (bytes, label) ->
+            Column(Modifier.graphicsLayer { alpha = btrAlpha }) {
+                Text(
+                    "并发数",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(2, 4, 8, 12, 16, 24).forEach { value ->
+                        val chipInteraction = remember { MutableInteractionSource() }
                         FilterChip(
-                            selected = settings.chunkSize == bytes,
-                            onClick = { onChunkSize(bytes) },
+                            selected = settings.concurrency == value,
+                            onClick = {
+                                haptics.tick()
+                                onConcurrency(value)
+                            },
                             enabled = settings.btrEnabled,
-                            label = { Text(label) },
+                            interactionSource = chipInteraction,
+                            modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
+                            label = { Text("$value") },
                             shape = RoundedCornerShape(2.dp),
-                            border = BorderStroke(1.dp, if (settings.chunkSize == bytes) BiliPinkStrong else BiliLine),
+                            border = BorderStroke(1.dp, if (settings.concurrency == value) BiliPinkStrong else BiliLine),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BiliSelected,
                                 selectedLabelColor = BiliPinkText,
                             ),
                         )
                     }
+                }
+                Text(
+                    "线路快时自动降并发，遇慢块再拉满",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BiliMuted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "分块大小",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(256 * 1024 to "256 KB", 512 * 1024 to "512 KB", 1024 * 1024 to "1 MB")
+                        .forEach { (bytes, label) ->
+                            val chipInteraction = remember { MutableInteractionSource() }
+                            FilterChip(
+                                selected = settings.chunkSize == bytes,
+                                onClick = {
+                                    haptics.tick()
+                                    onChunkSize(bytes)
+                                },
+                                enabled = settings.btrEnabled,
+                                interactionSource = chipInteraction,
+                                modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
+                                label = { Text(label) },
+                                shape = RoundedCornerShape(2.dp),
+                                border = BorderStroke(1.dp, if (settings.chunkSize == bytes) BiliPinkStrong else BiliLine),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BiliSelected,
+                                    selectedLabelColor = BiliPinkText,
+                                ),
+                            )
+                        }
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -197,17 +227,26 @@ fun SettingsSheet(
                 shape = RoundedCornerShape(2.dp),
                 border = BorderStroke(1.dp, BiliLine),
             ) {
-                Text(
-                    text = if (settings.btrEnabled) {
-                        "BTR 已开启 · ${settings.concurrency} 并发 · " +
-                            "${settings.chunkSize / 1024} KB/块"
-                    } else {
-                        "BTR 已关闭，单连接直通"
+                val summary = if (settings.btrEnabled) {
+                    "BTR 已开启 · ${settings.concurrency} 并发 · " +
+                        "${settings.chunkSize / 1024} KB/块"
+                } else {
+                    "BTR 已关闭，单连接直通"
+                }
+                AnimatedContent(
+                    targetState = summary,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Fast)) togetherWith fadeOut(motion.tween(MotionTokens.Fast))
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (settings.btrEnabled) BiliText2 else BiliMuted,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                )
+                    label = "btr-summary",
+                ) { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (settings.btrEnabled) BiliText2 else BiliMuted,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.height(22.dp))
@@ -236,6 +275,7 @@ fun SettingsSheet(
                 description = "作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手",
                 checked = settings.lyricsNetease,
                 onCheckedChange = onLyricsNetease,
+                enabled = settings.lyricsOnline,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -244,6 +284,7 @@ fun SettingsSheet(
                 description = "作为在线歌词来源参与匹配，只发送清洗后的歌名与歌手",
                 checked = settings.lyricsQq,
                 onCheckedChange = onLyricsQq,
+                enabled = settings.lyricsOnline,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -268,9 +309,15 @@ fun SettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AppTheme.entries.forEach { option ->
+                    val chipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = theme == option,
-                        onClick = { onTheme(option) },
+                        onClick = {
+                            haptics.tick()
+                            onTheme(option)
+                        },
+                        interactionSource = chipInteraction,
+                        modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
                         label = { Text(option.label) },
                         shape = RoundedCornerShape(2.dp),
                         border = BorderStroke(1.dp, if (theme == option) BiliPinkStrong else BiliLine),

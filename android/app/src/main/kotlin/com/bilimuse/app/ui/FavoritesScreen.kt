@@ -1,6 +1,13 @@
 package com.bilimuse.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -167,17 +175,34 @@ private fun FavoritesTopBar(
             )
         }
         if (state.user.loggedIn || state.demo) {
+            val motion = LocalMotion.current
             MotionIconButton(
                 onClick = onRefresh,
                 contentDescription = "刷新收藏夹",
                 enabled = !state.loading,
                 tint = if (state.loading) BiliMuted.copy(alpha = 0.45f) else BiliText,
             ) {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = null,
-                    tint = if (state.loading) BiliMuted.copy(alpha = 0.45f) else BiliText,
-                )
+                AnimatedContent(
+                    targetState = state.loading,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Fast)) togetherWith fadeOut(motion.tween(MotionTokens.Fast))
+                    },
+                    label = "favorites-refresh",
+                ) { loading ->
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = BiliMuted,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = BiliText,
+                        )
+                    }
+                }
             }
         }
     }
@@ -236,14 +261,23 @@ private fun FavoritesSummary(
                     danger = true,
                 )
             }
-            if (allHidden) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "所有收藏夹都已隐藏，书库现在是空列表。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BiliDanger,
-                    fontWeight = FontWeight.Medium,
-                )
+            val motion = LocalMotion.current
+            AnimatedVisibility(
+                visible = allHidden,
+                enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                    expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+                exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                    shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "所有收藏夹都已隐藏，书库现在是空列表。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BiliDanger,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
     }

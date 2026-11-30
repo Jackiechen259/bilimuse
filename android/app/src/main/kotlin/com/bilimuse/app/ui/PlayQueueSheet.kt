@@ -1,7 +1,12 @@
 package com.bilimuse.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,9 +42,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,8 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bilimuse.app.data.TrackItem
 import com.bilimuse.app.player.PlayQueueUiState
+import kotlinx.coroutines.launch
 
 /**
  * 播放队列面板：和桌面播放详情页右侧的队列一致。
@@ -69,6 +79,18 @@ fun PlayQueueSheet(
     onLoadMore: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val currentOffscreen by remember(state.items, state.currentIndex) {
+        derivedStateOf {
+            val idx = state.currentIndex
+            if (idx !in state.items.indices) return@derivedStateOf false
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isNotEmpty() && visible.none { it.index == idx }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -86,7 +108,19 @@ fun PlayQueueSheet(
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
         ) {
-            QueueHeader(state = state, onDismiss = onDismiss)
+            QueueHeader(
+                state = state,
+                showLocateCurrent = currentOffscreen,
+                onLocateCurrent = {
+                    val target = (state.currentIndex - 2).coerceAtLeast(0)
+                    haptics.tick()
+                    scope.launch {
+                        if (motion.enabled) listState.animateScrollToItem(target)
+                        else listState.scrollToItem(target)
+                    }
+                },
+                onDismiss = onDismiss,
+            )
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = BiliLine)
 
@@ -95,6 +129,7 @@ fun PlayQueueSheet(
             } else {
                 QueueList(
                     state = state,
+                    listState = listState,
                     isPlaying = isPlaying,
                     onPlayIndex = onPlayIndex,
                     onLoadMore = onLoadMore,
@@ -106,7 +141,13 @@ fun PlayQueueSheet(
 }
 
 @Composable
-private fun QueueHeader(state: PlayQueueUiState, onDismiss: () -> Unit) {
+private fun QueueHeader(
+    state: PlayQueueUiState,
+    showLocateCurrent: Boolean,
+    onLocateCurrent: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val motion = LocalMotion.current
     Row(
         Modifier
             .fillMaxWidth()
@@ -147,6 +188,20 @@ private fun QueueHeader(state: PlayQueueUiState, onDismiss: () -> Unit) {
                 }
             }
         }
+        AnimatedVisibility(
+            visible = showLocateCurrent,
+            enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                scaleIn(initialScale = 0.92f, animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.OutQuart)),
+            exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                scaleOut(targetScale = 0.92f, animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+        ) {
+            TextButton(
+                onClick = onLocateCurrent,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("定位当前", color = BiliPinkText, fontSize = 12.sp)
+            }
+        }
         MotionIconButton(
             onClick = onDismiss,
             contentDescription = "关闭播放队列",
@@ -164,12 +219,13 @@ private fun QueueHeader(state: PlayQueueUiState, onDismiss: () -> Unit) {
 @Composable
 private fun QueueList(
     state: PlayQueueUiState,
+    listState: LazyListState,
     isPlaying: Boolean,
     onPlayIndex: (Int) -> Unit,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
+    val haptics = rememberHaptics()
     var scrolledToCurrent by remember { mutableStateOf(false) }
 
     // 打开面板时把当前曲目滚进视野；之后只在当前曲目滚出视野时跟随，
@@ -203,7 +259,10 @@ private fun QueueList(
                 index = index,
                 current = index == state.currentIndex,
                 isPlaying = isPlaying,
-                onClick = { onPlayIndex(index) },
+                onClick = {
+                    haptics.tick()
+                    onPlayIndex(index)
+                },
                 modifier = Modifier
                     .animateItem(
                         fadeInSpec = null,

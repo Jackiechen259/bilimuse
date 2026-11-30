@@ -1,5 +1,9 @@
 package com.bilimuse.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -119,13 +123,22 @@ fun UpdateDialog(
                 }
                 Spacer(Modifier.height(14.dp))
 
-                when (state.status) {
-                    UpdateStatus.DOWNLOADING -> DownloadingSection(state, onCancelDownload)
-                    UpdateStatus.READY -> ReadySection(state, onInstall, onDismiss)
-                    UpdateStatus.FAILED -> FailedSection(state, onDownload, onDismiss)
-                    UpdateStatus.CHECKING -> CheckingSection(onDismiss)
-                    UpdateStatus.AVAILABLE -> AvailableSection(onDownload, onDismiss)
-                    else -> EmptySection(onDismiss)
+                val motion = LocalMotion.current
+                AnimatedContent(
+                    targetState = state.status,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Base)) togetherWith fadeOut(motion.tween(MotionTokens.Fast))
+                    },
+                    label = "update-status-section",
+                ) { status ->
+                    when (status) {
+                        UpdateStatus.DOWNLOADING -> DownloadingSection(state, onCancelDownload)
+                        UpdateStatus.READY -> ReadySection(state, onInstall, onDismiss)
+                        UpdateStatus.FAILED -> FailedSection(state, onDownload, onDismiss)
+                        UpdateStatus.CHECKING -> CheckingSection(onDismiss)
+                        UpdateStatus.AVAILABLE -> AvailableSection(onDownload, onDismiss)
+                        else -> EmptySection(onDismiss)
+                    }
                 }
 
                 if (update.pageUrl.isNotBlank()) {

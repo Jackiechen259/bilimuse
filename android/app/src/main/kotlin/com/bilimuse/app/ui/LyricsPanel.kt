@@ -1,7 +1,16 @@
 package com.bilimuse.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -57,9 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -195,52 +204,90 @@ fun LyricsPanel(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            when {
-                loading -> LyricsLoading(Modifier.fillMaxSize())
-                error.isNotBlank() -> LyricsEmpty(
-                    title = error,
-                    hint = "请稍后重试，或导入本地 LRC 文件",
-                    onImport = onImport,
-                    onReload = onReload,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                result == null -> LyricsEmpty(
-                    title = "还没有歌词",
-                    hint = "打开歌词视图时会自动匹配，也可以导入本地 LRC",
-                    onImport = onImport,
-                    onReload = onReload,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                !result.ok -> LyricsEmpty(
-                    title = reasonTitle(result.reason),
-                    hint = reasonHint(result.reason),
-                    onImport = onImport,
-                    onReload = onReload,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                result.lines.isEmpty() -> LyricsEmpty(
-                    title = "这首歌还没有歌词",
-                    hint = "可以导入本地 LRC 文件",
-                    onImport = onImport,
-                    onReload = onReload,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                else -> LyricsList(
-                    result = result,
-                    activeIndexState = activeIndexState,
-                    listState = listState,
-                    onSeek = onSeek,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            val contentStage = when {
+                loading -> 0
+                error.isNotBlank() -> 1
+                result == null -> 2
+                !result.ok -> 3
+                result.lines.isEmpty() -> 4
+                else -> 5
+            }
+            AnimatedContent(
+                targetState = contentStage to resetKey,
+                transitionSpec = {
+                    fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) togetherWith
+                        fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In))
+                },
+                label = "lyrics-body-stage",
+                modifier = Modifier.fillMaxSize(),
+            ) { (stage, _) ->
+                when (stage) {
+                    0 -> LyricsLoading(Modifier.fillMaxSize())
+                    1 -> LyricsEmpty(
+                        title = error,
+                        hint = "请稍后重试，或导入本地 LRC 文件",
+                        onImport = onImport,
+                        onReload = onReload,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    2 -> LyricsEmpty(
+                        title = "还没有歌词",
+                        hint = "打开歌词视图时会自动匹配，也可以导入本地 LRC",
+                        onImport = onImport,
+                        onReload = onReload,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    3 -> {
+                        val reason = result?.reason.orEmpty()
+                        LyricsEmpty(
+                            title = reasonTitle(reason),
+                            hint = reasonHint(reason),
+                            onImport = onImport,
+                            onReload = onReload,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    4 -> LyricsEmpty(
+                        title = "这首歌还没有歌词",
+                        hint = "可以导入本地 LRC 文件",
+                        onImport = onImport,
+                        onReload = onReload,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    else -> {
+                        val ready = result
+                        if (ready != null) {
+                            LyricsList(
+                                result = ready,
+                                activeIndexState = activeIndexState,
+                                listState = listState,
+                                onSeek = onSeek,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
             }
 
             val canFollow = result?.let { it.ok && it.synced && it.lines.isNotEmpty() } == true
-            if (canFollow && !following) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = canFollow && !following,
+                enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 2 },
+                        animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                    ),
+                exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                    slideOutVertically(
+                        targetOffsetY = { it / 2 },
+                        animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In),
+                    ),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
+            ) {
                 BackToCurrent(
                     onClick = { following = true },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp),
                 )
             }
         }
@@ -285,6 +332,8 @@ private fun LyricsToolbar(
     onOpenSearch: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val motion = LocalMotion.current
+    val haptics = rememberHaptics()
     val ok = result?.ok == true
     val synced = ok && result?.synced == true
     val pickable = result != null && !loading
@@ -380,7 +429,13 @@ private fun LyricsToolbar(
                 Text("重试", color = BiliMuted, fontSize = 12.sp)
             }
         }
-        if (synced) {
+        AnimatedVisibility(
+            visible = synced,
+            enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+            exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
@@ -395,7 +450,10 @@ private fun LyricsToolbar(
                     Spacer(Modifier.width(6.dp))
                 }
                 TextButton(
-                    onClick = { onOffset(-OFFSET_STEP_MS) },
+                    onClick = {
+                        haptics.tick()
+                        onOffset(-OFFSET_STEP_MS)
+                    },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
                     Text("-0.5s", color = BiliMuted, fontSize = 12.sp)
@@ -407,7 +465,10 @@ private fun LyricsToolbar(
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
                 TextButton(
-                    onClick = onResetOffset,
+                    onClick = {
+                        haptics.tick()
+                        onResetOffset()
+                    },
                     enabled = offsetMs != 0L,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
@@ -418,7 +479,10 @@ private fun LyricsToolbar(
                     )
                 }
                 TextButton(
-                    onClick = { onOffset(OFFSET_STEP_MS) },
+                    onClick = {
+                        haptics.tick()
+                        onOffset(OFFSET_STEP_MS)
+                    },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
                     Text("+0.5s", color = BiliMuted, fontSize = 12.sp)
@@ -479,42 +543,53 @@ private fun LyricsSourceSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            if (loading) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = BiliPinkText,
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "正在检查各来源…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BiliMuted,
-                    )
-                }
-            } else {
-                SourceOptionRow(
-                    label = "自动匹配",
-                    description = "按本地 → 人工字幕 → 在线并行择优（LRCLIB / 网易云 / QQ）→ AI 字幕",
-                    available = true,
-                    current = currentSource.isBlank(),
-                    onClick = {
-                        onSelect(LyricsSourceOption(source = SOURCE_AUTO, available = true, label = "自动匹配"))
-                    },
-                )
-                sources.forEach { option ->
-                    SourceOptionRow(
-                        label = option.label,
-                        description = sourceOptionDescription(option),
-                        available = option.available,
-                        current = currentSource.isNotBlank() && option.source == currentSource,
-                        onClick = { onSelect(option) },
-                    )
+            val motion = LocalMotion.current
+            AnimatedContent(
+                targetState = loading,
+                transitionSpec = {
+                    fadeIn(motion.tween(MotionTokens.Base)) togetherWith fadeOut(motion.tween(MotionTokens.Fast))
+                },
+                label = "lyrics-sources-loading",
+            ) { isLoading ->
+                if (isLoading) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = BiliPinkText,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "正在检查各来源…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BiliMuted,
+                        )
+                    }
+                } else {
+                    Column {
+                        SourceOptionRow(
+                            label = "自动匹配",
+                            description = "按本地 → 人工字幕 → 在线并行择优（LRCLIB / 网易云 / QQ）→ AI 字幕",
+                            available = true,
+                            current = currentSource.isBlank(),
+                            onClick = {
+                                onSelect(LyricsSourceOption(source = SOURCE_AUTO, available = true, label = "自动匹配"))
+                            },
+                        )
+                        sources.forEach { option ->
+                            SourceOptionRow(
+                                label = option.label,
+                                description = sourceOptionDescription(option),
+                                available = option.available,
+                                current = currentSource.isNotBlank() && option.source == currentSource,
+                                onClick = { onSelect(option) },
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -651,33 +726,47 @@ private fun LyricsSearchDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
-                when {
-                    searching -> Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
+                val motion = LocalMotion.current
+                val searchStage = when {
+                    searching -> 0
+                    candidates.isEmpty() -> 1
+                    else -> 2
+                }
+                AnimatedContent(
+                    targetState = searchStage,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Base)) togetherWith fadeOut(motion.tween(MotionTokens.Fast))
+                    },
+                    label = "lyrics-search-stage",
+                ) { stage ->
+                    when (stage) {
+                        0 -> Row(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = BiliMuted,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在搜索…", style = MaterialTheme.typography.bodySmall, color = BiliMuted)
+                        }
+                        1 -> Text(
+                            text = if (searched && query.isNotBlank()) {
+                                "没有找到匹配的歌词，换个关键词试试"
+                            } else {
+                                "输入歌名或「歌名 歌手」开始搜索"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
                             color = BiliMuted,
-                            strokeWidth = 2.dp,
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在搜索…", style = MaterialTheme.typography.bodySmall, color = BiliMuted)
-                    }
-                    candidates.isEmpty() -> Text(
-                        text = if (searched && query.isNotBlank()) {
-                            "没有找到匹配的歌词，换个关键词试试"
-                        } else {
-                            "输入歌名或「歌名 歌手」开始搜索"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BiliMuted,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                    else -> LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                        itemsIndexed(items = candidates) { _, candidate ->
-                            SearchCandidateRow(candidate = candidate, onClick = { onSelect(candidate) })
+                        else -> LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                            itemsIndexed(items = candidates) { _, candidate ->
+                                SearchCandidateRow(candidate = candidate, onClick = { onSelect(candidate) })
+                            }
                         }
                     }
                 }
@@ -813,6 +902,7 @@ private fun LyricsLineRow(
     seekTo: (() -> Unit)?,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
     val color by animateColorAsState(
         targetValue = if (active) BiliPinkText else BiliMuted,
         animationSpec = motion.tween(MotionTokens.Fast),
@@ -828,6 +918,11 @@ private fun LyricsLineRow(
         animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
         label = "lyrics-line-height",
     )
+    val playhead by animateFloatAsState(
+        targetValue = if (active && line.text.isNotBlank()) 1f else 0f,
+        animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+        label = "lyrics-line-playhead",
+    )
     val interactionSource = remember { MutableInteractionSource() }
     val clickableModifier = if (seekTo != null) {
         Modifier
@@ -836,18 +931,21 @@ private fun LyricsLineRow(
                 interactionSource = interactionSource,
                 indication = null,
                 onClickLabel = "跳转到这一句",
-                onClick = seekTo,
+                onClick = {
+                    haptics.tick()
+                    seekTo()
+                },
             )
     } else {
         Modifier
     }
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .then(clickableModifier)
             .pressScale(interactionSource, pressedScale = 0.99f)
             .padding(horizontal = 14.dp, vertical = if (active) 6.dp else 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = line.text.ifBlank { " " },
@@ -855,10 +953,22 @@ private fun LyricsLineRow(
             fontSize = fontSize.sp,
             lineHeight = lineHeight.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            textDecoration = if (active) TextDecoration.Underline else null,
             textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
         )
+        if (playhead > 0.001f) {
+            Spacer(Modifier.height(3.dp))
+            Box(
+                Modifier
+                    .width(40.dp)
+                    .height(2.dp)
+                    .graphicsLayer {
+                        scaleX = playhead
+                        alpha = playhead
+                    }
+                    .background(BiliPinkStrong),
+            )
+        }
     }
 }
 
@@ -946,12 +1056,18 @@ private fun LyricsEmpty(
 
 @Composable
 private fun BackToCurrent(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val haptics = rememberHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptics.tick()
+            onClick()
+        },
         shape = RoundedCornerShape(2.dp),
         color = BiliPanel2,
         border = BorderStroke(1.dp, BiliLine),
-        modifier = modifier,
+        interactionSource = interactionSource,
+        modifier = modifier.pressScale(interactionSource, pressedScale = 0.96f),
     ) {
         Text(
             text = "回到当前",

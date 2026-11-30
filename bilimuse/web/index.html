@@ -107,6 +107,9 @@
               <path d="m15.8 15.8 4.2 4.2" />
             </svg>
             <input id="search" placeholder="在收藏夹内搜索…" autocomplete="off" aria-label="在收藏夹内搜索" />
+            <button type="button" class="search-clear" id="search-clear" title="清空搜索（Esc）" aria-label="清空搜索" tabindex="-1">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+            </button>
             <kbd class="search-kbd" id="search-kbd" aria-hidden="true">Ctrl K</kbd>
           </div>
           <button class="icon-btn" id="settings-btn" title="设置" aria-label="打开设置">
@@ -221,6 +224,7 @@
           <div class="seek-buf" id="seek-buf"></div>
           <div class="seek-fill" id="seek-fill"></div>
           <div class="seek-knob" id="seek-knob"></div>
+          <div class="seek-tip" id="seek-tip">0:00</div>
         </div>
         <span class="time" id="t-dur">0:00</span>
       </div>
@@ -229,15 +233,25 @@
     <div class="side">
       <div class="stats" id="stats">BTR 待机</div>
       <div class="volume">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
-          <path d="M15 9.3a4.2 4.2 0 0 1 0 5.4" />
-          <path d="M17.6 6.8a8 8 0 0 1 0 10.4" />
-        </svg>
-        <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" aria-label="音量" />
+        <button class="vol-btn" id="vol-btn" type="button" title="静音（M）" aria-label="静音" aria-pressed="false">
+          <svg class="vol-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
+            <path d="M15 9.3a4.2 4.2 0 0 1 0 5.4" />
+            <path d="M17.6 6.8a8 8 0 0 1 0 10.4" />
+          </svg>
+          <svg class="vol-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
+            <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" />
+          </svg>
+        </button>
+        <div class="range-wrap">
+          <div class="range-fill"></div>
+          <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" aria-label="音量" />
+        </div>
       </div>
     </div>
   </footer>
+  <div class="app-toast" id="app-toast" role="status" aria-live="polite"></div>
 
   <!-- 播放详情：一屏装下的沉浸式播放器。左侧封面 + 走带，右侧播放队列，
        BTR 传输详情收进底部抽屉，不再和一个大仪表盘抢注意力。 -->
@@ -481,12 +495,21 @@
               <svg class="np-pill-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 14 5-5 5 5" /></svg>
             </button>
             <div class="np-volume">
-              <svg class="np-vol-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
-                <path d="M15 9.3a4.2 4.2 0 0 1 0 5.4" />
-                <path d="M17.6 6.8a8 8 0 0 1 0 10.4" />
-              </svg>
-              <input class="np-volume-input" id="np-volume" type="range" min="0" max="1" step="0.01" value="0.9" aria-label="音量" />
+              <button class="vol-btn" id="np-vol-btn" type="button" title="静音（M）" aria-label="静音" aria-pressed="false">
+                <svg class="vol-on" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
+                  <path d="M15 9.3a4.2 4.2 0 0 1 0 5.4" />
+                  <path d="M17.6 6.8a8 8 0 0 1 0 10.4" />
+                </svg>
+                <svg class="vol-off" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4.5 9.5h3l4.2-3.7v12.4l-4.2-3.7h-3Z" />
+                  <path d="m15.5 9.5 5 5M20.5 9.5l-5 5" />
+                </svg>
+              </button>
+              <div class="range-wrap">
+                <div class="range-fill"></div>
+                <input class="np-volume-input" id="np-volume" type="range" min="0" max="1" step="0.01" value="0.9" aria-label="音量" />
+              </div>
             </div>
           </div>
         </div>
@@ -761,7 +784,10 @@
                     </div>
                     <span class="setting-value" id="settings-volume-value">90%</span>
                   </div>
-                  <input class="settings-range" id="settings-volume" type="range" min="0" max="1" step="0.01" value="0.9" />
+                  <div class="range-wrap range-wrap-full">
+                    <div class="range-fill"></div>
+                    <input class="settings-range" id="settings-volume" type="range" min="0" max="1" step="0.01" value="0.9" />
+                  </div>
                 </div>
               </div>
             </div>
@@ -1023,7 +1049,10 @@
                 <div class="shortcut-row"><span>播放 / 暂停</span><kbd>Space</kbd></div>
                 <div class="shortcut-row"><span>上一首 / 下一首</span><span><kbd>P</kbd><kbd>N</kbd></span></div>
                 <div class="shortcut-row"><span>快退 / 快进 5 秒</span><span><kbd>←</kbd><kbd>→</kbd></span></div>
+                <div class="shortcut-row"><span>音量调节</span><span><kbd>↑</kbd><kbd>↓</kbd></span></div>
+                <div class="shortcut-row"><span>静音切换</span><kbd>M</kbd></div>
                 <div class="shortcut-row"><span>随机播放</span><kbd>S</kbd></div>
+                <div class="shortcut-row"><span>搜索收藏夹</span><span><kbd>Ctrl</kbd><kbd>K</kbd><kbd>/</kbd></span></div>
                 <div class="shortcut-row"><span>播放详情 / 返回</span><span><kbd>F</kbd><kbd>Esc</kbd></span></div>
                 <div class="shortcut-row"><span>播放队列</span><kbd>Q</kbd></div>
                 <div class="shortcut-row"><span>歌词视图</span><kbd>L</kbd></div>

@@ -1,11 +1,13 @@
 package com.bilimuse.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -13,12 +15,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
@@ -47,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +61,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,12 +77,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bilimuse.app.R
 import com.bilimuse.app.player.PlayerUiState
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.absoluteValue
 
 /**
  * 带按下回弹的图标键：用于顶栏、播放页走带和弹层关闭键。
- *
- * 保留系统涟漪（[LocalIndication]），按下时只做 0.86 的图层缩放，不改变点击区域。
  */
 @Composable
 fun MotionIconButton(
@@ -84,9 +91,11 @@ fun MotionIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     tint: Color = BiliText,
+    haptic: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val haptics = rememberHaptics()
     Box(
         modifier = modifier
             .size(44.dp)
@@ -96,7 +105,10 @@ fun MotionIconButton(
                 role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
-                onClick = onClick,
+                onClick = {
+                    if (haptic) haptics.tick()
+                    onClick()
+                },
             )
             .pressScale(interactionSource, pressedScale = 0.92f)
             .semantics {
@@ -271,9 +283,31 @@ fun SettingSwitch(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
 ) {
+    val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val rowAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.48f,
+        animationSpec = motion.tween(MotionTokens.Fast),
+        label = "setting-switch-alpha",
+    )
     Row(
         Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(2.dp))
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interactionSource,
+                indication = null,
+                onValueChange = {
+                    haptics.tick()
+                    onCheckedChange(it)
+                },
+            )
+            .pressScale(interactionSource, pressedScale = 0.99f)
+            .graphicsLayer { alpha = rowAlpha }
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -290,48 +324,41 @@ fun SettingSwitch(
             )
         }
         Spacer(Modifier.size(12.dp))
-        FlatSwitch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange,
-        )
+        FlatSwitch(checked = checked)
     }
 }
 
 /** 扁平开关：2dp 方角轨道 + 方形滑块，只动滑块位移与颜色。 */
 @Composable
-private fun FlatSwitch(
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
+private fun FlatSwitch(checked: Boolean) {
     val motion = LocalMotion.current
-    val interactionSource = remember { MutableInteractionSource() }
     val thumbOffset by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (checked) 17.dp else 0.dp,
         animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.OutQuart),
         label = "flat-switch",
     )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) BiliPink else BiliLine,
+        animationSpec = motion.tween(MotionTokens.Fast),
+        label = "flat-switch-track",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) BiliOnPink else BiliFaint,
+        animationSpec = motion.tween(MotionTokens.Fast),
+        label = "flat-switch-thumb",
+    )
     Box(
         Modifier
             .size(38.dp, 21.dp)
             .clip(RoundedCornerShape(2.dp))
-            .background(if (checked) BiliPink else BiliLine)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                interactionSource = interactionSource,
-                indication = null,
-                onValueChange = onCheckedChange,
-            )
+            .background(trackColor)
             .padding(3.dp),
     ) {
         Box(
             Modifier
                 .offset(x = thumbOffset)
                 .size(15.dp)
-                .background(if (checked) BiliOnPink else BiliFaint),
+                .background(thumbColor),
         )
     }
 }
@@ -378,8 +405,14 @@ fun MiniPlayer(
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit = {},
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
+    val dragX = remember { Animatable(0f) }
     val progress = if (state.durationMs > 0L) {
         state.positionMs.toFloat() / state.durationMs
     } else {
@@ -396,7 +429,56 @@ fun MiniPlayer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpen)
+                .pointerInput(Unit) {
+                    val horizontalThreshold = with(density) { 56.dp.toPx() }
+                    val verticalThreshold = with(density) { 36.dp.toPx() }
+                    val maxDrag = with(density) { 44.dp.toPx() }
+                    var totalX = 0f
+                    var totalY = 0f
+                    detectDragGestures(
+                        onDragStart = {
+                            totalX = 0f
+                            totalY = 0f
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
+                            }
+                        },
+                        onDragEnd = {
+                            val dx = totalX
+                            val dy = totalY
+                            scope.launch {
+                                dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
+                            }
+                            if (abs(dy) > abs(dx) && dy < -verticalThreshold) {
+                                haptics.tick()
+                                onOpen()
+                            } else if (abs(dx) > abs(dy) && abs(dx) > horizontalThreshold) {
+                                haptics.tick()
+                                if (dx < 0) onNext() else onPrevious()
+                            }
+                        },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        totalX += dragAmount.x
+                        totalY += dragAmount.y
+                        if (abs(totalX) > abs(totalY)) {
+                            val clamped = (totalX * 0.45f).coerceIn(-maxDrag, maxDrag)
+                            scope.launch { dragX.snapTo(clamped) }
+                        }
+                    }
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = {
+                        haptics.tick()
+                        onOpen()
+                    },
+                )
+                .pressScale(interactionSource, pressedScale = 0.992f)
+                .graphicsLayer { translationX = dragX.value }
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -416,12 +498,26 @@ fun MiniPlayer(
                     .weight(1f)
                     .padding(horizontal = 12.dp),
             ) {
-                Text(
-                    text = state.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                AnimatedContent(
+                    targetState = state.title,
+                    transitionSpec = {
+                        (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                            slideInVertically(
+                                initialOffsetY = { it / 4 },
+                                animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                            )).togetherWith(
+                            fadeOut(motion.tween(MotionTokens.Fast)),
+                        )
+                    },
+                    label = "mini-title",
+                ) { title ->
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.height(2.dp))
                 val subtitle = when {
                     state.isBuffering -> "缓冲中…"
@@ -445,7 +541,10 @@ fun MiniPlayer(
                 }
             }
             MiniTransportButton(
-                onClick = onTogglePlay,
+                onClick = {
+                    haptics.tick()
+                    onTogglePlay()
+                },
                 contentDescription = if (state.isPlaying) "暂停" else "播放",
             ) {
                 AnimatedContent(
@@ -467,7 +566,10 @@ fun MiniPlayer(
                 }
             }
             MiniTransportButton(
-                onClick = onNext,
+                onClick = {
+                    haptics.tick()
+                    onNext()
+                },
                 contentDescription = "下一首",
             ) {
                 Icon(

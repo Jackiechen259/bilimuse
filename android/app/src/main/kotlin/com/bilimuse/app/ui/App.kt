@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
@@ -34,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -147,9 +149,20 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
 
     BackHandler(enabled = showPlayer) { showPlayer = false }
 
+    val playerVisible = showPlayer && player.bvid.isNotEmpty()
+    val libraryBackdropScale by animateFloatAsState(
+        targetValue = if (playerVisible && motion.enabled) 0.985f else 1f,
+        animationSpec = motion.tween(MotionTokens.Sheet, easing = MotionEase.OutQuart),
+        label = "library-backdrop-scale",
+    )
+
     Box(Modifier.fillMaxSize()) {
         AppBackground {
             Scaffold(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = libraryBackdropScale
+                    scaleY = libraryBackdropScale
+                },
                 containerColor = Color.Transparent,
                 snackbarHost = {
                     SnackbarHost(snackbarHostState) { data ->
@@ -181,6 +194,7 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                             onOpen = { showPlayer = true },
                             onTogglePlay = viewModel::togglePlay,
                             onNext = viewModel::next,
+                            onPrevious = viewModel::previous,
                         )
                     }
                 },
@@ -191,6 +205,7 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                     onFolderClick = { viewModel.selectFolder(it.id, it.title) },
                     onSearchChange = viewModel::onSearchChange,
                     onPlay = viewModel::play,
+                    onTogglePlay = viewModel::togglePlay,
                     onAccountClick = {
                         if (!library.user.loggedIn && !library.demo) showLogin = true
                         else showSettings = true
@@ -206,7 +221,18 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
             }
         }
 
-        if (showWebLogin) {
+        AnimatedVisibility(
+            visible = showWebLogin,
+            modifier = Modifier.zIndex(3f),
+            enter = slideInHorizontally(
+                initialOffsetX = { it / 6 },
+                animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+            ) + fadeIn(motion.tween(MotionTokens.Base)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it / 5 },
+                animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In),
+            ) + fadeOut(motion.tween(MotionTokens.Fast)),
+        ) {
             WebLoginScreen(
                 viewModel = viewModel,
                 initialPassword = webLoginPassword,
@@ -220,24 +246,18 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
         }
 
         AnimatedVisibility(
-            visible = showPlayer && player.bvid.isNotEmpty(),
+            visible = playerVisible,
             modifier = Modifier.zIndex(2f),
-            // 整页轻量上浮：只做透明度、10dp 位移与 0.995 缩放。
+            // 从底部播放条位置向上展开，关闭时轻量落回。
             enter = fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
                 slideInVertically(
-                    initialOffsetY = { it / 40 },
-                    animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
-                ) + scaleIn(
-                    initialScale = 0.995f,
-                    animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                    initialOffsetY = { it / 7 },
+                    animationSpec = motion.tween(MotionTokens.Sheet, easing = MotionEase.OutExpo),
                 ),
             exit = fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)) +
                 slideOutVertically(
-                    targetOffsetY = { it / 40 },
-                    animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In),
-                ) + scaleOut(
-                    targetScale = 0.995f,
-                    animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In),
+                    targetOffsetY = { it / 7 },
+                    animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.In),
                 ),
         ) {
             NowPlayingScreen(

@@ -681,10 +681,12 @@ async function toggleShuffle() {
     state.queue = state.tracks.slice();
     state.queuePos = idx;
     updateShuffleUi();
+    showAppToast('已切换为顺序播放');
     return;
   }
 
   updateShuffleUi();
+  showAppToast('已开启随机播放');
   // 还没开始播放时不急着拉整夹；用户点任意一首后 startTrack 会自动补全。
   if (!state.current) return;
 
@@ -781,6 +783,7 @@ function clearFolderSelection(message) {
   state.tracksLoading = false;
   state.tracksError = '';
   $('search').value = '';
+  syncSearchClearState();
   swapText($('folder-title'), '选择一个收藏夹');
   $('folder-meta').textContent = message;
   renderTracks();
@@ -881,6 +884,7 @@ async function selectFolder(id, title) {
   state.folderId = id;
   highlightFolder(id);
   $('search').value = '';
+  syncSearchClearState();
   await loadTracks(title);
 }
 
@@ -1014,9 +1018,16 @@ async function loadMoreTracks() {
 function createTrackRow(track, i, enterIndex = -1) {
   const row = document.createElement('div');
   row.className = 'track';
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.setAttribute('aria-label', `${track.title || '未知曲目'} · ${track.upper || 'B 站收藏夹'}`);
   row.dataset.index = String(i);
   row.dataset.bvid = track.bvid;
-  if (state.current && state.current.bvid === track.bvid) row.classList.add('active');
+  const isCurrent = Boolean(state.current && state.current.bvid === track.bvid);
+  if (isCurrent) {
+    row.classList.add('active');
+    row.classList.toggle('is-playing', !$('audio').paused);
+  }
   if (enterIndex >= 0 && motionAllowed()) {
     row.classList.add('is-entering');
     row.style.setProperty('--enter-i', String(Math.min(enterIndex, 12)));
@@ -1029,7 +1040,20 @@ function createTrackRow(track, i, enterIndex = -1) {
 
   const idx = document.createElement('div');
   idx.className = 'idx';
-  idx.textContent = String(i + 1).padStart(2, '0');
+  const idxNum = document.createElement('span');
+  idxNum.className = 'idx-num';
+  idxNum.textContent = String(i + 1).padStart(2, '0');
+  const idxPlay = document.createElement('span');
+  idxPlay.className = 'idx-play';
+  idxPlay.setAttribute('aria-hidden', 'true');
+  idxPlay.innerHTML =
+    '<svg class="t-play" viewBox="0 0 24 24"><path d="M8 5.3v13.4a1 1 0 0 0 1.53.85l10.4-6.7a1 1 0 0 0 0-1.7L9.53 4.45A1 1 0 0 0 8 5.3Z" /></svg>' +
+    '<svg class="t-pause" viewBox="0 0 24 24"><rect x="7" y="4.8" width="3.6" height="14.4" rx="1.2" /><rect x="13.4" y="4.8" width="3.6" height="14.4" rx="1.2" /></svg>';
+  const idxEq = document.createElement('span');
+  idxEq.className = 'idx-eq';
+  idxEq.setAttribute('aria-hidden', 'true');
+  idxEq.innerHTML = '<i></i><i></i><i></i>';
+  idx.append(idxNum, idxPlay, idxEq);
 
   const cell = document.createElement('div');
   cell.className = 'title-cell';
@@ -1050,8 +1074,21 @@ function createTrackRow(track, i, enterIndex = -1) {
   dur.className = 'dur';
   dur.textContent = fmtTime(track.duration);
 
+  const activate = () => {
+    if (state.current && state.current.bvid === track.bvid && !state.npError) {
+      togglePlay();
+      return;
+    }
+    if (state.nowTrack && state.nowTrack.bvid === track.bvid && !state.npError) return;
+    playIndex(i);
+  };
   row.append(idx, cell, dur);
-  row.addEventListener('click', () => playIndex(i));
+  row.addEventListener('click', activate);
+  row.addEventListener('keydown', (evt) => {
+    if (evt.code !== 'Enter' && evt.code !== 'Space') return;
+    evt.preventDefault();
+    activate();
+  });
   return row;
 }
 
@@ -1176,9 +1213,11 @@ async function playTrackNow(track) {
   if (!npOpen()) npApplyCover(track.cover || '');
   $('stats').textContent = '正在探测 CDN 节点…';
   let activated = null;
+  const playing = !$('audio').paused;
   document.querySelectorAll('.track').forEach((el) => {
     const active = el.dataset.bvid === track.bvid;
     el.classList.toggle('active', active);
+    el.classList.toggle('is-playing', active && playing);
     if (active) activated = el;
   });
   if (activated && motionAllowed()) restartClass(activated, 'just-activated', 700);
@@ -1232,14 +1271,18 @@ function togglePlay() {
   else audio.pause();
 }
 
-/** 底部播放条的大播放键：SVG 图标随播放状态切换。 */
+/** 底部播放条的大播放键：SVG 图标随播放状态切换，同时同步曲目行均衡器。 */
 function syncPlayButton() {
   const btn = $('play');
-  if (!btn) return;
   const playing = !$('audio').paused;
-  btn.classList.toggle('is-playing', playing);
-  btn.setAttribute('aria-label', playing ? '暂停' : '播放');
-  btn.title = playing ? '暂停（Space）' : '播放（Space）';
+  if (btn) {
+    btn.classList.toggle('is-playing', playing);
+    btn.setAttribute('aria-label', playing ? '暂停' : '播放');
+    btn.title = playing ? '暂停（Space）' : '播放（Space）';
+  }
+  document.querySelectorAll('.track').forEach((el) => {
+    el.classList.toggle('is-playing', playing && el.classList.contains('active'));
+  });
 }
 
 function playNext(step = 1) {
@@ -1939,19 +1982,62 @@ function trapNpFocus(evt) {
 }
 
 /* 播放队列：宽屏是右侧栏，窄屏是右侧滑出的抽屉。 */
+let npQueueMotionToken = 0;
+let npQueueAnim = null;
+
+function npCancelQueueMotion() {
+  npQueueMotionToken += 1;
+  if (npQueueAnim) {
+    try { npQueueAnim.cancel(); } catch (_) { /* ignore */ }
+    npQueueAnim = null;
+  }
+}
+
 function npQueueIsOverlay() {
   return window.matchMedia('(max-width: 1120px)').matches;
 }
 
 function npSetQueue(open, { focus = false } = {}) {
-  $('now-playing').classList.toggle('np-queue-open', Boolean(open));
+  const overlay = $('now-playing');
+  const rail = $('np-queue-rail');
+  const next = Boolean(open);
   const toggles = document.querySelectorAll('[data-queue-toggle]');
-  toggles.forEach((btn) => btn.setAttribute('aria-expanded', String(Boolean(open))));
+  const token = ++npQueueMotionToken;
+  if (npQueueAnim) {
+    try { npQueueAnim.cancel(); } catch (_) { /* ignore */ }
+    npQueueAnim = null;
+  }
   npArtRect = null;
-  if (!open) {
+
+  if (!next) {
+    toggles.forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
+    const wasOpen = overlay.classList.contains('np-queue-open');
+    if (wasOpen && !npQueueIsOverlay() && !npClosing && !npEntering && rail && motionAllowed()) {
+      npQueueAnim = rail.animate(
+        [
+          { opacity: 1, transform: 'none' },
+          { opacity: 0, transform: 'translate3d(12px, 0, 0)' },
+        ],
+        { duration: 140, easing: MOTION_EASE_IN, fill: 'forwards' },
+      );
+      npQueueAnim.finished.catch(() => {}).then(() => {
+        if (token !== npQueueMotionToken) return;
+        if (npQueueAnim) {
+          try { npQueueAnim.cancel(); } catch (_) { /* ignore */ }
+          npQueueAnim = null;
+        }
+        overlay.classList.remove('np-queue-open');
+        if (focus && toggles.length) toggles[0].focus({ preventScroll: true });
+      });
+      return;
+    }
+    overlay.classList.remove('np-queue-open');
     if (focus && toggles.length) toggles[0].focus({ preventScroll: true });
     return;
   }
+
+  overlay.classList.add('np-queue-open');
+  toggles.forEach((btn) => btn.setAttribute('aria-expanded', 'true'));
   npRenderQueue();
   requestAnimationFrame(() => npScrollCurrent());
   if (!npEntering) npAnimateQueueIn();
@@ -1959,25 +2045,93 @@ function npSetQueue(open, { focus = false } = {}) {
 }
 
 /* BTR 遥测收进底部抽屉：默认不出现，点状态胶囊才展开。 */
+let npEngineMotionToken = 0;
+let npEngineAnims = [];
+let npEngineVisible = false;
+
+function npCancelEngineMotion() {
+  npEngineMotionToken += 1;
+  npEngineAnims.forEach((anim) => {
+    try { anim.cancel(); } catch (_) { /* ignore */ }
+  });
+  npEngineAnims = [];
+  const layer = $('np-engine-layer');
+  if (layer) layer.classList.remove('is-animating');
+}
+
 function npSetEngine(open, { focus = false } = {}) {
   const layer = $('np-engine-layer');
-  if (!layer) return;
+  const backdrop = $('np-engine-backdrop');
+  const sheet = $('np-engine-sheet');
+  const pill = $('np-engine-pill');
+  if (!layer || !sheet) return;
   const isOpen = Boolean(open);
-  layer.classList.toggle('hidden', !isOpen);
-  $('np-engine-pill').setAttribute('aria-expanded', String(isOpen));
-  $('np-engine-sheet').setAttribute('aria-hidden', String(!isOpen));
+  const token = ++npEngineMotionToken;
+  npEngineAnims.forEach((anim) => {
+    try { anim.cancel(); } catch (_) { /* ignore */ }
+  });
+  npEngineAnims = [];
+  npEngineVisible = isOpen;
+  if (pill) pill.setAttribute('aria-expanded', String(isOpen));
+  sheet.setAttribute('aria-hidden', String(!isOpen));
+
   if (isOpen) {
+    layer.classList.remove('hidden');
     npRenderEngine();
     npDrawSpark();
+    if (motionAllowed() && backdrop) {
+      layer.classList.add('is-animating');
+      const a1 = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out', fill: 'both' });
+      const a2 = sheet.animate(
+        [{ opacity: 0, transform: 'translate3d(0, 14px, 0)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: MOTION_EASE_OUT, fill: 'both' },
+      );
+      npEngineAnims = [a1, a2];
+      Promise.all([a1.finished, a2.finished].map((p) => p.catch(() => {}))).then(() => {
+        if (token !== npEngineMotionToken) return;
+        npEngineAnims.forEach((anim) => {
+          try { anim.cancel(); } catch (_) { /* ignore */ }
+        });
+        npEngineAnims = [];
+        layer.classList.remove('is-animating');
+      });
+    }
     requestAnimationFrame(() => $('np-engine-close').focus({ preventScroll: true }));
-  } else if (focus) {
-    $('np-engine-pill').focus({ preventScroll: true });
+    return;
   }
+
+  if (layer.classList.contains('hidden')) {
+    if (focus && pill) pill.focus({ preventScroll: true });
+    return;
+  }
+  if (!motionAllowed() || !backdrop) {
+    layer.classList.add('hidden');
+    layer.classList.remove('is-animating');
+    if (focus && pill) pill.focus({ preventScroll: true });
+    return;
+  }
+  layer.classList.add('is-animating');
+  const a1 = backdrop.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 130, easing: 'ease-in', fill: 'both' });
+  const a2 = sheet.animate(
+    [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translate3d(0, 12px, 0)' }],
+    { duration: 130, easing: MOTION_EASE_IN, fill: 'both' },
+  );
+  npEngineAnims = [a1, a2];
+  Promise.all([a1.finished, a2.finished].map((p) => p.catch(() => {}))).then(() => {
+    if (token !== npEngineMotionToken) return;
+    npEngineAnims.forEach((anim) => {
+      try { anim.cancel(); } catch (_) { /* ignore */ }
+    });
+    npEngineAnims = [];
+    layer.classList.add('hidden');
+    layer.classList.remove('is-animating');
+    if (focus && pill) pill.focus({ preventScroll: true });
+  });
 }
 
 function npEngineOpen() {
   const layer = $('np-engine-layer');
-  return Boolean(layer) && !layer.classList.contains('hidden');
+  return Boolean(layer) && npEngineVisible && !layer.classList.contains('hidden');
 }
 
 function npRenderAll() {
@@ -2025,6 +2179,8 @@ function npMotionAvailable() {
 /** 停掉上一轮过渡，清掉飞行封面；返回本轮令牌，过期的异步回调靠它作废。 */
 function npStopMotion() {
   npMotionToken += 1;
+  npCancelQueueMotion();
+  npCancelEngineMotion();
   clearTimeout(npCloseTimer);
   npCloseTimer = null;
   clearTimeout(npCoverTimer);
@@ -2229,6 +2385,11 @@ function npFinishClose(token) {
   const overlay = $('now-playing');
   npClosing = false;
   npEntering = false;
+  npCancelQueueMotion();
+  npCancelEngineMotion();
+  const engineLayer = $('np-engine-layer');
+  if (engineLayer) engineLayer.classList.add('hidden');
+  npEngineVisible = false;
   clearTimeout(npCloseTimer);
   npCloseTimer = null;
   clearTimeout(npCoverTimer);
@@ -2590,6 +2751,9 @@ function lyricsMarkUserScrolled() {
   }
 }
 
+let lyricsJumpToken = 0;
+let lyricsJumpAnim = null;
+
 function lyricsUpdateJump() {
   const jump = $('np-lyrics-jump');
   if (!jump) return;
@@ -2602,7 +2766,35 @@ function lyricsUpdateJump() {
     && state.lyricsActive >= 0
     && !state.lyricsLoading
   );
-  jump.classList.toggle('hidden', !show);
+  const token = ++lyricsJumpToken;
+  if (lyricsJumpAnim) {
+    try { lyricsJumpAnim.cancel(); } catch (_) { /* ignore */ }
+    lyricsJumpAnim = null;
+  }
+  if (show) {
+    jump.classList.remove('hidden');
+    return;
+  }
+  if (jump.classList.contains('hidden')) return;
+  if (!motionAllowed()) {
+    jump.classList.add('hidden');
+    return;
+  }
+  lyricsJumpAnim = jump.animate(
+    [
+      { opacity: 1, transform: 'translateX(-50%) scale(1)' },
+      { opacity: 0, transform: 'translateX(-50%) translateY(4px)' },
+    ],
+    { duration: 120, easing: MOTION_EASE_IN, fill: 'forwards' },
+  );
+  lyricsJumpAnim.finished.catch(() => {}).then(() => {
+    if (token !== lyricsJumpToken) return;
+    if (lyricsJumpAnim) {
+      try { lyricsJumpAnim.cancel(); } catch (_) { /* ignore */ }
+      lyricsJumpAnim = null;
+    }
+    jump.classList.add('hidden');
+  });
 }
 
 function lyricsJumpToActive() {
@@ -2948,6 +3140,11 @@ function lyricsGuessTrack(track) {
 
 /* ---- 在线搜索（LRCLIB） ---- */
 
+let lyricsSearchUiToken = 0;
+let lyricsSearchAnim = null;
+let lyricsSourcesUiToken = 0;
+let lyricsSourcesAnim = null;
+
 function lyricsSearchHidden() {
   const panel = $('np-lyrics-search');
   return !panel || panel.classList.contains('hidden');
@@ -2959,6 +3156,11 @@ function lyricsOpenSearch() {
   const panel = $('np-lyrics-search');
   const input = $('np-lyrics-search-input');
   if (!panel || !input) return;
+  lyricsSearchUiToken += 1;
+  if (lyricsSearchAnim) {
+    try { lyricsSearchAnim.cancel(); } catch (_) { /* ignore */ }
+    lyricsSearchAnim = null;
+  }
   if (!panel.classList.contains('hidden')) {
     input.focus();
     input.select();
@@ -2977,9 +3179,37 @@ function lyricsOpenSearch() {
 function lyricsCloseSearch({ focus = false } = {}) {
   const panel = $('np-lyrics-search');
   if (!panel) return;
-  panel.classList.add('hidden');
   lyricsSearchToken += 1;
-  if (focus && $('np-lyrics-search-btn')) $('np-lyrics-search-btn').focus({ preventScroll: true });
+  const token = ++lyricsSearchUiToken;
+  if (lyricsSearchAnim) {
+    try { lyricsSearchAnim.cancel(); } catch (_) { /* ignore */ }
+    lyricsSearchAnim = null;
+  }
+  if (panel.classList.contains('hidden')) {
+    if (focus && $('np-lyrics-search-btn')) $('np-lyrics-search-btn').focus({ preventScroll: true });
+    return;
+  }
+  if (!motionAllowed()) {
+    panel.classList.add('hidden');
+    if (focus && $('np-lyrics-search-btn')) $('np-lyrics-search-btn').focus({ preventScroll: true });
+    return;
+  }
+  lyricsSearchAnim = panel.animate(
+    [
+      { opacity: 1, transform: 'none' },
+      { opacity: 0, transform: 'translate3d(0, 4px, 0)' },
+    ],
+    { duration: 120, easing: MOTION_EASE_IN, fill: 'forwards' },
+  );
+  lyricsSearchAnim.finished.catch(() => {}).then(() => {
+    if (token !== lyricsSearchUiToken) return;
+    if (lyricsSearchAnim) {
+      try { lyricsSearchAnim.cancel(); } catch (_) { /* ignore */ }
+      lyricsSearchAnim = null;
+    }
+    panel.classList.add('hidden');
+    if (focus && $('np-lyrics-search-btn')) $('np-lyrics-search-btn').focus({ preventScroll: true });
+  });
 }
 
 async function lyricsRunSearch(query) {
@@ -3085,10 +3315,38 @@ async function lyricsUseCandidate(item) {
 function lyricsCloseSources({ focus = false } = {}) {
   const menu = $('np-lyrics-sources');
   const btn = $('np-lyrics-sources-btn');
-  if (menu) menu.classList.add('hidden');
-  if (btn) btn.setAttribute('aria-expanded', 'false');
   lyricsSourcesToken += 1;
-  if (focus && btn) btn.focus({ preventScroll: true });
+  const token = ++lyricsSourcesUiToken;
+  if (lyricsSourcesAnim) {
+    try { lyricsSourcesAnim.cancel(); } catch (_) { /* ignore */ }
+    lyricsSourcesAnim = null;
+  }
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (!menu || menu.classList.contains('hidden')) {
+    if (focus && btn) btn.focus({ preventScroll: true });
+    return;
+  }
+  if (!motionAllowed()) {
+    menu.classList.add('hidden');
+    if (focus && btn) btn.focus({ preventScroll: true });
+    return;
+  }
+  lyricsSourcesAnim = menu.animate(
+    [
+      { opacity: 1, transform: 'none' },
+      { opacity: 0, transform: 'translate3d(0, -4px, 0)' },
+    ],
+    { duration: 120, easing: MOTION_EASE_IN, fill: 'forwards' },
+  );
+  lyricsSourcesAnim.finished.catch(() => {}).then(() => {
+    if (token !== lyricsSourcesUiToken) return;
+    if (lyricsSourcesAnim) {
+      try { lyricsSourcesAnim.cancel(); } catch (_) { /* ignore */ }
+      lyricsSourcesAnim = null;
+    }
+    menu.classList.add('hidden');
+    if (focus && btn) btn.focus({ preventScroll: true });
+  });
 }
 
 function lyricsToggleSources() {
@@ -3107,6 +3365,11 @@ async function lyricsLoadSources() {
   const menu = $('np-lyrics-sources');
   const btn = $('np-lyrics-sources-btn');
   if (!menu) return;
+  lyricsSourcesUiToken += 1;
+  if (lyricsSourcesAnim) {
+    try { lyricsSourcesAnim.cancel(); } catch (_) { /* ignore */ }
+    lyricsSourcesAnim = null;
+  }
   const token = ++lyricsSourcesToken;
   menu.classList.remove('hidden');
   menu.replaceChildren(npEl('p', 'np-lyrics-sources-note', '正在读取可用来源…'));
@@ -3242,8 +3505,20 @@ function lyricsFinishClose() {
   state.lyricsUserScrolled = false;
   lyricsUpdateJump();
   const art = $('np-art');
-  if (art && !motionQuery.matches && typeof art.animate === 'function') {
-    art.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  const trackline = overlay ? overlay.querySelector('.np-trackline') : null;
+  if (motionAllowed()) {
+    if (art) {
+      art.animate(
+        [{ opacity: 0, transform: 'scale(0.985)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: MOTION_EASE_OUT },
+      );
+    }
+    if (trackline) {
+      trackline.animate(
+        [{ opacity: 0, transform: 'translate3d(0, 6px, 0)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: MOTION_EASE_OUT },
+      );
+    }
   }
 }
 
@@ -3356,6 +3631,22 @@ function lyricsToggle(open) {
 
 /* ---------------------------------------------------------------- 行为 */
 
+let appToastTimer = null;
+
+function showAppToast(message, isError = false) {
+  if (npOpen()) {
+    showNpToast(message, isError);
+    return;
+  }
+  const toast = $('app-toast');
+  if (!toast) return;
+  clearTimeout(appToastTimer);
+  toast.textContent = message;
+  toast.classList.toggle('is-error', isError);
+  toast.classList.add('is-visible');
+  appToastTimer = setTimeout(() => toast.classList.remove('is-visible'), 1900);
+}
+
 function showNpToast(message, isError = false) {
   const toast = $('np-toast');
   if (!toast) return;
@@ -3465,7 +3756,7 @@ function setupSeek() {
     $('seek-fill').style.width = `${ratio * 100}%`;
     $('seek-knob').style.left = `${ratio * 100}%`;
     $('t-cur').textContent = fmtTime(audio.currentTime);
-  });
+  }, $('seek-tip'));
 
   setupSeekBar($('np-seek'), (ratio) => {
     const duration = npDuration();
@@ -3483,11 +3774,36 @@ function setLoginTab(mode) {
   });
 }
 
+let loginMotionToken = 0;
+let loginMotionAnims = [];
+let loginClosing = false;
+let loginCloseTimer = null;
+let loginReturnFocus = null;
+
+function stopLoginMotion() {
+  loginMotionToken += 1;
+  clearTimeout(loginCloseTimer);
+  loginCloseTimer = null;
+  loginMotionAnims.forEach((anim) => {
+    try { anim.cancel(); } catch (_) { /* ignore */ }
+  });
+  loginMotionAnims = [];
+  loginClosing = false;
+  const modal = $('login-modal');
+  if (modal) modal.classList.remove('is-animating');
+  return loginMotionToken;
+}
+
 function setLoginPanel(mode) {
   const isQr = mode === 'qr';
+  const prev = state.loginMode;
   state.loginMode = mode;
   $('login-qr-panel').classList.toggle('hidden', !isQr);
   $('login-window-panel').classList.toggle('hidden', isQr);
+  if (prev && prev !== mode && motionAllowed()) {
+    const panel = $(isQr ? 'login-qr-panel' : 'login-window-panel');
+    if (panel) restartClass(panel, 'login-panel-swap', 200);
+  }
   if (isQr) {
     $('login-title').textContent = '扫码登录';
     $('login-sub').innerHTML = '用 B 站手机客户端扫码，登录态只保存在本机 <code>~/.config/bilimuse/</code>';
@@ -3499,8 +3815,39 @@ function setLoginPanel(mode) {
 }
 
 async function openLogin() {
-  $('login-modal').classList.remove('hidden');
+  const modal = $('login-modal');
+  if (!modal) return;
+  const token = stopLoginMotion();
+  loginReturnFocus = document.activeElement;
+  modal.classList.remove('hidden');
   $('login-tabs').classList.toggle('hidden', !state.desktop);
+  if (motionAllowed()) {
+    const card = modal.querySelector('.modal-card');
+    modal.classList.add('is-animating');
+    const anims = [
+      modal.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out', fill: 'both' }),
+    ];
+    if (card) {
+      anims.push(card.animate(
+        [{ opacity: 0, transform: 'translate3d(0, 8px, 0)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: MOTION_EASE_OUT, fill: 'both' },
+      ));
+    }
+    loginMotionAnims = anims;
+    Promise.all(anims.map((a) => a.finished.catch(() => {}))).then(() => {
+      if (token !== loginMotionToken) return;
+      anims.forEach((a) => {
+        try { a.cancel(); } catch (_) { /* ignore */ }
+      });
+      loginMotionAnims = [];
+      modal.classList.remove('is-animating');
+    });
+  }
+  setTimeout(() => {
+    if (!modal.classList.contains('hidden') && $('close-modal')) {
+      $('close-modal').focus({ preventScroll: true });
+    }
+  }, 30);
   await beginQrLogin();
 }
 
@@ -3685,17 +4032,85 @@ async function cancelDesktopLogin() {
   } catch (_) { /* 取消失败不打扰用户 */ }
 }
 
+function loginFinishClose(token) {
+  if (token !== loginMotionToken) return;
+  loginClosing = false;
+  clearTimeout(loginCloseTimer);
+  loginCloseTimer = null;
+  loginMotionAnims.forEach((anim) => {
+    try { anim.cancel(); } catch (_) { /* ignore */ }
+  });
+  loginMotionAnims = [];
+  const modal = $('login-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.classList.remove('is-animating');
+  }
+  const target = loginReturnFocus;
+  loginReturnFocus = null;
+  if (target && typeof target.focus === 'function' && document.contains(target)) {
+    target.focus({ preventScroll: true });
+  }
+}
+
 function closeLogin(cancelDesktop = true) {
+  if (loginClosing) return;
   clearInterval(state.pollTimer);
   if (cancelDesktop) cancelDesktopLogin();
   else {
     stopDesktopLogin();
     state.desktopLogin = null;
   }
-  $('login-modal').classList.add('hidden');
+  const modal = $('login-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  const token = stopLoginMotion();
+  if (!motionAllowed()) {
+    loginFinishClose(token);
+    return;
+  }
+  loginClosing = true;
+  modal.classList.add('is-animating');
+  const card = modal.querySelector('.modal-card');
+  const anims = [
+    modal.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 130, easing: 'ease-in', fill: 'both' }),
+  ];
+  if (card) {
+    anims.push(card.animate(
+      [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translate3d(0, 6px, 0)' }],
+      { duration: 130, easing: MOTION_EASE_IN, fill: 'both' },
+    ));
+  }
+  loginMotionAnims = anims;
+  Promise.all(anims.map((a) => a.finished.catch(() => {}))).then(() => loginFinishClose(token));
+  loginCloseTimer = setTimeout(() => loginFinishClose(token), 240);
+}
+
+function trapContainerFocus(container, evt) {
+  if (!container) return;
+  const items = Array.from(container.querySelectorAll('button, input, select, [tabindex]:not([tabindex="-1"])'))
+    .filter((el) => {
+      if (el.disabled || el.tabIndex < 0 || el.offsetParent === null) return false;
+      return getComputedStyle(el).visibility !== 'hidden';
+    });
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  const inside = container.contains(active);
+  if (evt.shiftKey && (active === first || !inside)) {
+    evt.preventDefault();
+    last.focus();
+  } else if (!evt.shiftKey && (active === last || !inside)) {
+    evt.preventDefault();
+    first.focus();
+  }
 }
 
 /* ------------------------------------------------------------------ 设置 */
+
+let lastNonZeroVolume = state.preferences.volume > 0
+  ? state.preferences.volume
+  : DEFAULT_PREFERENCES.volume;
 
 /** 滑杆的自绘轨道：把「已选比例」写进 --range。 */
 function paintRange(input) {
@@ -3706,23 +4121,50 @@ function paintRange(input) {
   const lo = Number.isFinite(min) ? min : 0;
   const hi = Number.isFinite(max) && max > lo ? max : 1;
   const ratio = Math.min(1, Math.max(0, ((Number.isFinite(value) ? value : lo) - lo) / (hi - lo)));
-  input.style.setProperty('--range', `${ratio * 100}%`);
+  const pct = `${ratio * 100}%`;
+  input.style.setProperty('--range', pct);
+  const wrap = input.closest('.range-wrap');
+  if (wrap) wrap.style.setProperty('--range', pct);
 }
 
 function paintAllRanges() {
   document.querySelectorAll('input[type="range"]').forEach(paintRange);
 }
 
+function toggleMute() {
+  const current = Number(state.preferences.volume) || 0;
+  if (current > 0) {
+    lastNonZeroVolume = current;
+    setPreference({ volume: 0 });
+    showAppToast('已静音');
+  } else {
+    const restore = lastNonZeroVolume > 0 ? lastNonZeroVolume : DEFAULT_PREFERENCES.volume;
+    setPreference({ volume: restore });
+    showAppToast(`音量 ${Math.round(restore * 100)}%`);
+  }
+}
+
 function applyPreferences() {
+  const vol = state.preferences.volume;
+  if (vol > 0) lastNonZeroVolume = vol;
+  const muted = vol <= 0;
   const audio = $('audio');
-  if (audio) audio.volume = state.preferences.volume;
+  if (audio) audio.volume = vol;
   const playerVolume = $('volume');
-  if (playerVolume) playerVolume.value = String(state.preferences.volume);
+  if (playerVolume) playerVolume.value = String(vol);
   const npVolume = $('np-volume');
-  if (npVolume) npVolume.value = String(state.preferences.volume);
+  if (npVolume) npVolume.value = String(vol);
   const volume = $('settings-volume');
-  if (volume) volume.value = String(state.preferences.volume);
-  const percent = Math.round(state.preferences.volume * 100);
+  if (volume) volume.value = String(vol);
+  ['vol-btn', 'np-vol-btn'].forEach((id) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.classList.toggle('is-muted', muted);
+    btn.setAttribute('aria-pressed', String(muted));
+    btn.title = muted ? '取消静音（M）' : '静音（M）';
+    btn.setAttribute('aria-label', muted ? '取消静音' : '静音');
+  });
+  const percent = Math.round(vol * 100);
   const value = $('settings-volume-value');
   if (value) value.textContent = `${percent}%`;
   const autoplay = $('autoplay-next');
@@ -3939,10 +4381,17 @@ function syncSettingsUi() {
   if (lossless) lossless.checked = s.prefer_lossless !== false;
   if ($('btr-toggle')) $('btr-toggle').checked = enabled;
   // 歌词来源开关：默认都开着，老配置里缺字段也按开启处理
-  if ($('lyrics-online')) $('lyrics-online').checked = s.lyrics_online !== false;
+  const onlineLyrics = s.lyrics_online !== false;
+  if ($('lyrics-online')) $('lyrics-online').checked = onlineLyrics;
   if ($('lyrics-bili')) $('lyrics-bili').checked = s.lyrics_bili !== false;
-  if ($('lyrics-netease')) $('lyrics-netease').checked = s.lyrics_netease !== false;
-  if ($('lyrics-qq')) $('lyrics-qq').checked = s.lyrics_qq !== false;
+  ['lyrics-netease', 'lyrics-qq'].forEach((id) => {
+    const input = $(id);
+    if (!input) return;
+    input.checked = s[id.replace('-', '_')] !== false;
+    input.disabled = !onlineLyrics;
+    const row = input.closest('.setting-row');
+    if (row) row.classList.toggle('is-disabled', !onlineLyrics);
+  });
 
   document.querySelectorAll('#settings-concurrency [data-value]').forEach((btn) => {
     const selected = Number(btn.dataset.value) === Number(s.concurrency);
@@ -4018,8 +4467,8 @@ function setSettingsTab(tab) {
       el.style.setProperty('--group-i', String(Math.min(i, 6)));
     });
   });
-  $('settings-title').textContent = SETTINGS_TABS[next].title;
-  $('settings-subtitle').textContent = SETTINGS_TABS[next].subtitle;
+  swapText($('settings-title'), SETTINGS_TABS[next].title);
+  swapText($('settings-subtitle'), SETTINGS_TABS[next].subtitle);
   const scroll = document.querySelector('.settings-scroll');
   if (scroll) scroll.scrollTop = 0;
 }
@@ -4097,8 +4546,11 @@ function closeSettings({ immediate = false } = {}) {
   ];
   if (win) {
     anims.push(win.animate(
-      [{ opacity: 1 }, { opacity: 0 }],
-      { duration: 120, easing: 'ease-in', fill: 'both' },
+      [
+        { opacity: 1, transform: 'none' },
+        { opacity: 0, transform: 'translate3d(0, 6px, 0)' },
+      ],
+      { duration: 130, easing: MOTION_EASE_IN, fill: 'both' },
     ));
   }
   trackSettingsMotion(anims);
@@ -4195,6 +4647,7 @@ async function handleLogoutClick() {
     $('folders').innerHTML = '';
     $('folder-count').textContent = '';
     $('search').value = '';
+    syncSearchClearState();
     swapText($('folder-title'), '选择一个收藏夹');
     $('folder-meta').textContent = state.desktop
       ? '还没有登录，点「登录」扫码，或使用账号密码 / 短信验证码'
@@ -4271,6 +4724,7 @@ function setupTracksScroll() {
 async function boot() {
   setupSeek();
   setupTracksScroll();
+  syncSearchClearState();
   npSyncEntry();
   try {
     const data = await api('/api/state');
@@ -4495,14 +4949,65 @@ $('lyrics-qq').addEventListener('change', (evt) => {
   saveSettings({ lyrics_qq: evt.target.checked });
 });
 
+$('vol-btn').addEventListener('click', toggleMute);
+$('np-vol-btn').addEventListener('click', toggleMute);
+[$('volume'), $('np-volume')].forEach((input) => {
+  if (!input) return;
+  const wrap = input.closest('.volume, .np-volume');
+  if (!wrap) return;
+  wrap.addEventListener('wheel', (evt) => {
+    evt.preventDefault();
+    const step = evt.deltaY < 0 ? 0.05 : -0.05;
+    const next = Math.min(1, Math.max(0, Math.round((state.preferences.volume + step) * 100) / 100));
+    setPreference({ volume: next });
+  }, { passive: false });
+});
+
 $('volume').addEventListener('input', (evt) => {
   setPreference({ volume: Number(evt.target.value) });
 });
-$('search').addEventListener('input', debounce((evt) => {
+
+function syncSearchClearState() {
+  const input = $('search');
+  const wrap = input ? input.closest('.search') : null;
+  if (!input || !wrap) return;
+  const has = Boolean(input.value);
+  wrap.classList.toggle('has-value', has);
+  const clearBtn = $('search-clear');
+  if (clearBtn) clearBtn.tabIndex = has ? 0 : -1;
+}
+
+const triggerSearchLoad = debounce((value) => {
   if (state.folderId === null) return;
   const title = $('folder-title').textContent;
-  loadTracks(title, evt.target.value.trim());
-}, 350));
+  loadTracks(title, value.trim());
+}, 350);
+
+$('search').addEventListener('input', (evt) => {
+  syncSearchClearState();
+  triggerSearchLoad(evt.target.value);
+});
+$('search').addEventListener('keydown', (evt) => {
+  if (evt.code !== 'Escape') return;
+  evt.preventDefault();
+  evt.stopPropagation();
+  const input = $('search');
+  if (input.value) {
+    input.value = '';
+    syncSearchClearState();
+    if (state.folderId !== null) loadTracks($('folder-title').textContent, '');
+  } else {
+    input.blur();
+  }
+});
+$('search-clear').addEventListener('click', () => {
+  const input = $('search');
+  if (!input) return;
+  input.value = '';
+  syncSearchClearState();
+  if (state.folderId !== null) loadTracks($('folder-title').textContent, '');
+  input.focus();
+});
 
 // 桌面壳：搜索框里的快捷键提示跟随系统习惯（macOS 用 ⌘）
 if (/Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent)) {
@@ -4574,10 +5079,12 @@ document.addEventListener('keydown', (evt) => {
   const loginOpen = !$('login-modal').classList.contains('hidden');
   if (settingsOpen) {
     if (evt.code === 'Escape') { evt.preventDefault(); closeSettings(); }
+    else if (evt.code === 'Tab') trapContainerFocus($('settings-modal'), evt);
     return;
   }
   if (loginOpen) {
     if (evt.code === 'Escape') { evt.preventDefault(); closeLogin(); }
+    else if (evt.code === 'Tab') trapContainerFocus($('login-modal'), evt);
     return;
   }
 
@@ -4638,8 +5145,8 @@ document.addEventListener('keydown', (evt) => {
     }
   }
 
-  // 桌面壳：⌘/Ctrl + K 聚焦收藏夹搜索
-  if (state.desktop && (evt.ctrlKey || evt.metaKey) && evt.code === 'KeyK') {
+  // ⌘/Ctrl + K 聚焦收藏夹搜索（桌面版与网页版统一）
+  if ((evt.ctrlKey || evt.metaKey) && evt.code === 'KeyK') {
     evt.preventDefault();
     $('search').focus();
     $('search').select();
@@ -4648,13 +5155,19 @@ document.addEventListener('keydown', (evt) => {
 
   const tag = (evt.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  if (!detailOpen && evt.key === '/' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+    evt.preventDefault();
+    $('search').focus();
+    $('search').select();
+    return;
+  }
   if (!detailOpen && evt.code === 'KeyF' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
     evt.preventDefault();
     openNowPlaying();
     return;
   }
   if (evt.code === 'Space') {
-    // 焦点在按钮 / 链接上时交给控件自己的空格行为，避免一次按键触发两次
+    // 焦点在按钮 / 链接 / 曲目行上时交给控件自己的空格行为，避免一次按键触发两次
     const target = evt.target;
     if (target && target.closest && target.closest('button, a, [role="button"]')) return;
     evt.preventDefault();
@@ -4662,6 +5175,22 @@ document.addEventListener('keydown', (evt) => {
   }
   else if (evt.code === 'ArrowRight') $('audio').currentTime += 5;
   else if (evt.code === 'ArrowLeft') $('audio').currentTime -= 5;
+  else if (evt.code === 'ArrowUp' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+    evt.preventDefault();
+    const next = Math.min(1, Math.round((state.preferences.volume + 0.05) * 100) / 100);
+    setPreference({ volume: next });
+    showAppToast(`音量 ${Math.round(next * 100)}%`);
+  }
+  else if (evt.code === 'ArrowDown' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+    evt.preventDefault();
+    const next = Math.max(0, Math.round((state.preferences.volume - 0.05) * 100) / 100);
+    setPreference({ volume: next });
+    showAppToast(next > 0 ? `音量 ${Math.round(next * 100)}%` : '已静音');
+  }
+  else if (evt.code === 'KeyM' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+    evt.preventDefault();
+    toggleMute();
+  }
   else if (evt.code === 'KeyN') playNext(1);
   else if (evt.code === 'KeyP') playNext(-1);
   else if (evt.code === 'KeyS') toggleShuffle();

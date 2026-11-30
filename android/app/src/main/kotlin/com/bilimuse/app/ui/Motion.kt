@@ -14,6 +14,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.LruCache
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -85,6 +88,7 @@ object MotionTokens {
     const val Fast = 120
     const val Base = 180
     const val Slow = 240
+    const val Sheet = 260
     const val Cinematic = 620
     const val DialogExit = 120
     const val StaggerStep = 16
@@ -338,4 +342,32 @@ fun MotionDialog(
             content()
         }
     }
+}
+
+/** 轻量触觉反馈控制器：与界面动效统一受系统交互习惯约束。 */
+@Stable
+class HapticFeedbackController(private val view: View) {
+    fun tick() {
+        val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            HapticFeedbackConstants.CLOCK_TICK
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(code)
+    }
+
+    fun confirm() {
+        val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(code)
+    }
+}
+
+@Composable
+fun rememberHaptics(): HapticFeedbackController {
+    val view = LocalView.current
+    return remember(view) { HapticFeedbackController(view) }
 }

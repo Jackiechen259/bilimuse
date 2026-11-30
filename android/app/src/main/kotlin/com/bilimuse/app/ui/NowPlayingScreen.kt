@@ -18,7 +18,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +28,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +44,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,8 +66,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,7 +82,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +103,7 @@ import com.bilimuse.app.data.LyricsSourceOption
 import com.bilimuse.app.player.PlayQueueUiState
 import com.bilimuse.app.player.PlayerUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -125,7 +135,12 @@ fun NowPlayingScreen(
     onUseLyricsCandidate: (LyricsCandidate) -> Unit,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var swipeDirection by remember { mutableIntStateOf(1) }
+    val pullOffsetY = remember { Animatable(0f) }
 
     // 歌词打开时系统返回键先收起歌词，而不是直接退出播放页。
     BackHandler(enabled = lyrics.open) { onCloseLyrics() }
@@ -133,6 +148,7 @@ fun NowPlayingScreen(
     Box(
         Modifier
             .fillMaxSize()
+            .graphicsLayer { translationY = pullOffsetY.value.coerceAtLeast(0f) }
             .background(BiliBg)
             // 盖住下层迷你播放器：点空白处不应穿透到下面的按钮
             .clickable(
@@ -149,16 +165,53 @@ fun NowPlayingScreen(
                 .padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            NowPlayingTopBar(
-                state = state,
-                queue = queue,
-                lyricsOpen = lyrics.open,
-                onBack = onBack,
-                onOpenQueue = { queueOpen = true },
-                onToggleLyrics = onToggleLyrics,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(lyrics.open) {
+                        if (lyrics.open) return@pointerInput
+                        val dismissThreshold = with(density) { 110.dp.toPx() }
+                        detectVerticalDragGestures(
+                            onDragCancel = {
+                                scope.launch {
+                                    pullOffsetY.animateTo(0f, motion.spring(dampingRatio = 0.85f, stiffness = 460f))
+                                }
+                            },
+                            onDragEnd = {
+                                if (pullOffsetY.value >= dismissThreshold) {
+                                    haptics.tick()
+                                    onBack()
+                                } else {
+                                    scope.launch {
+                                        pullOffsetY.animateTo(0f, motion.spring(dampingRatio = 0.85f, stiffness = 460f))
+                                    }
+                                }
+                            },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            val next = (pullOffsetY.value + dragAmount).coerceAtLeast(0f)
+                            scope.launch { pullOffsetY.snapTo(next) }
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .padding(top = 6.dp, bottom = 2.dp)
+                        .size(width = 24.dp, height = 2.dp)
+                        .background(BiliLine),
+                )
+                NowPlayingTopBar(
+                    state = state,
+                    queue = queue,
+                    lyricsOpen = lyrics.open,
+                    onBack = onBack,
+                    onOpenQueue = { queueOpen = true },
+                    onToggleLyrics = onToggleLyrics,
+                )
+            }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             AnimatedContent(
                 targetState = lyrics.open,
@@ -213,6 +266,16 @@ fun NowPlayingScreen(
                         CoverHero(
                             cover = state.cover,
                             playing = state.isPlaying,
+                            swipeDirection = swipeDirection,
+                            onTogglePlay = onTogglePlay,
+                            onNext = {
+                                swipeDirection = 1
+                                onNext()
+                            },
+                            onPrevious = {
+                                swipeDirection = -1
+                                onPrevious()
+                            },
                             modifier = Modifier
                                 .fillMaxWidth(0.82f)
                                 .widthIn(max = 360.dp)
@@ -243,27 +306,40 @@ fun NowPlayingScreen(
             Controls(
                 state = state,
                 onTogglePlay = onTogglePlay,
-                onNext = onNext,
-                onPrevious = onPrevious,
+                onNext = {
+                    swipeDirection = 1
+                    onNext()
+                },
+                onPrevious = {
+                    swipeDirection = -1
+                    onPrevious()
+                },
                 onRepeatMode = onRepeatMode,
                 onShuffle = onShuffle,
                 modifier = Modifier.staggerIn(index = 4, distance = 12.dp),
             )
 
-            if (state.shuffle) {
-                Spacer(Modifier.height(10.dp))
-                ShuffleScopeHint(
-                    pool = shufflePool,
-                    modifier = Modifier.staggerIn(index = 5, distance = 8.dp),
-                )
+            AnimatedVisibility(
+                visible = state.shuffle,
+                enter = fadeIn(motion.tween(MotionTokens.Base)) +
+                    expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+                exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                    shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    ShuffleScopeHint(pool = shufflePool)
+                }
             }
 
             Spacer(Modifier.height(22.dp))
 
             AnimatedVisibility(
                 visible = showBtrDetails,
-                enter = fadeIn(motion.tween(MotionTokens.Base)),
-                exit = fadeOut(motion.tween(MotionTokens.Fast)),
+                enter = fadeIn(motion.tween(MotionTokens.Base)) +
+                    expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+                exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                    shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
             ) {
                 Column {
                     EngineCard(state)
@@ -422,16 +498,75 @@ private fun LyricsToggleButton(
 private fun CoverHero(
     cover: String,
     playing: Boolean,
+    swipeDirection: Int,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
+    val dragX = remember { Animatable(0f) }
+    var badgeTick by remember { mutableIntStateOf(0) }
+    var showBadge by remember { mutableStateOf(false) }
+    LaunchedEffect(badgeTick) {
+        if (badgeTick > 0) {
+            showBadge = true
+            delay(480)
+            showBadge = false
+        }
+    }
+
     val shape = RoundedCornerShape(0.dp)
     val spine = BiliPinkStrong
     Box(
         modifier
+            .graphicsLayer { translationX = dragX.value }
             .clip(shape)
             .background(BiliPink)
             .border(1.dp, BiliLine, shape)
+            .pointerInput(Unit) {
+                val threshold = with(density) { 72.dp.toPx() }
+                val maxFollow = with(density) { 56.dp.toPx() }
+                var totalX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { totalX = 0f },
+                    onDragCancel = {
+                        scope.launch {
+                            dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 480f))
+                        }
+                    },
+                    onDragEnd = {
+                        val dx = totalX
+                        scope.launch {
+                            dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 480f))
+                        }
+                        if (abs(dx) >= threshold) {
+                            haptics.tick()
+                            if (dx < 0) onNext() else onPrevious()
+                        }
+                    },
+                ) { change, dragAmount ->
+                    change.consume()
+                    totalX += dragAmount
+                    val clamped = (totalX * 0.42f).coerceIn(-maxFollow, maxFollow)
+                    scope.launch { dragX.snapTo(clamped) }
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClickLabel = if (playing) "暂停" else "播放",
+                onClick = {
+                    haptics.tick()
+                    badgeTick += 1
+                    onTogglePlay()
+                },
+            )
+            .pressScale(interactionSource, pressedScale = 0.985f)
             .drawBehind {
                 if (playing) {
                     drawRect(
@@ -445,12 +580,21 @@ private fun CoverHero(
         AnimatedContent(
             targetState = cover,
             transitionSpec = {
+                val dir = if (swipeDirection >= 0) 1 else -1
                 (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                    slideInHorizontally(
+                        initialOffsetX = { dir * (it / 16) },
+                        animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                    ) +
                     scaleIn(
                         initialScale = 1.015f,
                         animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
                     )).togetherWith(
-                    fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+                    fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)) +
+                        slideOutHorizontally(
+                            targetOffsetX = { -dir * (it / 16) },
+                            animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.In),
+                        ),
                 )
             },
             contentAlignment = Alignment.Center,
@@ -473,6 +617,29 @@ private fun CoverHero(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showBadge,
+            enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                scaleIn(initialScale = 0.9f, animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.OutQuart)),
+            exit = fadeOut(motion.tween(MotionTokens.Base, easing = MotionEase.In)),
+        ) {
+            Surface(
+                color = BiliBg,
+                shape = RoundedCornerShape(2.dp),
+                border = BorderStroke(1.dp, BiliLine),
+                modifier = Modifier.size(52.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = null,
+                        tint = BiliText,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
@@ -543,6 +710,7 @@ private fun SeekSection(
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
     val accent = BiliPinkStrong
     val trackColor = BiliTrack
     var dragging by remember { mutableStateOf(false) }
@@ -583,10 +751,12 @@ private fun SeekSection(
             // 拖到 0% / 100% 时圆点不会被 Slider 裁掉。
             modifier = Modifier.padding(horizontal = 9.dp),
             onValueChange = {
+                if (!dragging) haptics.tick()
                 dragging = true
                 dragValue = it
             },
             onValueChangeFinished = {
+                haptics.tick()
                 dragging = false
                 if (duration > 0L) onSeek((dragValue * duration).toLong())
             },
@@ -677,6 +847,7 @@ private fun Controls(
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotion.current
+    val haptics = rememberHaptics()
     val accent = BiliPink
     val shuffleColor by animateColorAsState(
         targetValue = if (state.shuffle) accent else BiliMuted,
@@ -715,7 +886,10 @@ private fun Controls(
         }
         PlayPauseButton(
             isPlaying = state.isPlaying,
-            onClick = onTogglePlay,
+            onClick = {
+                haptics.tick()
+                onTogglePlay()
+            },
         )
         MotionIconButton(
             onClick = onNext,

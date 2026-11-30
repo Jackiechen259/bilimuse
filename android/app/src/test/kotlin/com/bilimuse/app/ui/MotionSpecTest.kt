@@ -1,6 +1,7 @@
 package com.bilimuse.app.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionSpecTest {
@@ -26,5 +27,13 @@ class MotionSpecTest {
         val capped = MotionTokens.StaggerStep * MotionTokens.StaggerCap
         assertEquals(capped, spec.staggerDelay(MotionTokens.StaggerCap))
         assertEquals(capped, spec.staggerDelay(MotionTokens.StaggerCap + 50))
+    }
+
+    @Test
+    fun `动效时长令牌处于 Flat Press 合理区间`() {
+        assertTrue(MotionTokens.Fast in 100..160)
+        assertTrue(MotionTokens.Base in 160..220)
+        assertTrue(MotionTokens.Slow in 200..300)
+        assertTrue(MotionTokens.Sheet in 220..320)
     }
 }
