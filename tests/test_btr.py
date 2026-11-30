@@ -10,6 +10,7 @@ import time
 import httpx
 import pytest
 
+from bilimuse import btr
 from bilimuse.btr import BTRStream, SimpleStream, Source, build_stream, expand_mirrors
 from mock_cdn import Blackhole, make_app, serve
 
@@ -129,8 +130,10 @@ async def test_dead_node_does_not_delay_startup(cdn):
 
 
 @pytest.mark.asyncio
-async def test_late_node_joins_pool_in_background(cdn):
+async def test_late_node_joins_pool_in_background(cdn, monkeypatch):
     """慢一拍的节点测完自己进池，不需要重新点播。"""
+    # 只验证后台补池，不验证测速过滤（Windows 计时噪声会误杀节点）。
+    monkeypatch.setattr(btr, "SLOW_NODE_FLOOR", 0)
     slow_server, slow_base = serve(make_app(PAYLOAD, rate=500_000, ttfb=0.2))
     try:
         async with httpx.AsyncClient() as client:
@@ -149,8 +152,11 @@ async def test_late_node_joins_pool_in_background(cdn):
 
 
 @pytest.mark.asyncio
-async def test_eager_off_still_waits_for_all_nodes(cdn):
+async def test_eager_off_still_waits_for_all_nodes(cdn, monkeypatch):
     """eager=False 保留旧语义：等全部探针回来再开播。"""
+    # 这里只关心「等全部探针」，不关心测速过滤：Windows 上 mock 服务器的
+    # 计时噪声会把 500KB/s 的节点测成 ~130KB/s，被 SLOW_NODE_FLOOR 挡在池外。
+    monkeypatch.setattr(btr, "SLOW_NODE_FLOOR", 0)
     slow_server, slow_base = serve(make_app(PAYLOAD, rate=500_000, ttfb=0.2))
     try:
         async with httpx.AsyncClient() as client:

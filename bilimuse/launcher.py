@@ -23,8 +23,13 @@ def create_socket(host: str, port: int) -> socket.socket:
     """创建并绑定监听 socket（尚未 listen，uvicorn 会负责）。"""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
-    # 重启后立刻复用端口：桌面版反复开关时很常见
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # 重启后立刻复用端口：桌面版反复开关时很常见。
+    # Windows 的 SO_REUSEADDR 语义不同：它允许后来者绑上正在被监听的端口，
+    # 端口冲突会被静默吞掉（两个实例可以绑同一端口），所以那边用独占标志。
+    if sys.platform == "win32":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
     sock.set_inheritable(True)
     return sock
