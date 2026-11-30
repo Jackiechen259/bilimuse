@@ -82,6 +82,17 @@ def test_no_decorative_styles() -> None:
         assert pattern not in css, f"style.css 仍包含 {pattern}"
 
 
+def test_reduced_motion_can_be_overridden() -> None:
+    """设置里的「始终播放动效」要能让系统的 reduced-motion 降级整体失效。"""
+    css = STYLE.read_text(encoding="utf-8")
+    start = css.index("@media (prefers-reduced-motion: reduce)")
+    end = css.index("\n}\n", start) + 3
+    block = css[start:end]
+    assert 'html:not([data-motion="force"])' in block
+    # 全局降级必须挂在 data-motion 判断下，否则开关无法恢复动效
+    assert "  *, *::before, *::after {" not in block
+
+
 def test_desktop_splash_matches_ink() -> None:
     css = STYLE.read_text(encoding="utf-8")
     ink = _tokens(_block(css, ":root {"))

@@ -11,10 +11,31 @@ const $ = (id) => document.getElementById(id);
 const MOTION_EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const MOTION_EASE_SPRING = 'cubic-bezier(0.34, 1.46, 0.64, 1)';
 const MOTION_EASE_IN = 'cubic-bezier(0.4, 0, 1, 1)';
+const MOTION_KEY = 'bilimuse.motion';
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 
+/* 设置 → 外观的「始终播放动效」会在 <html> 上写 data-motion="force"，
+   覆盖系统的「减少动态效果」；默认仍跟随系统。 */
+function forceMotionOn() {
+  return document.documentElement.getAttribute('data-motion') === 'force';
+}
+
+function applyForceMotion(on, { persist = true } = {}) {
+  if (on) document.documentElement.setAttribute('data-motion', 'force');
+  else document.documentElement.removeAttribute('data-motion');
+  if (!persist) return;
+  try {
+    if (on) localStorage.setItem(MOTION_KEY, 'force');
+    else localStorage.removeItem(MOTION_KEY);
+  } catch (_) { /* 受限 webview 忽略 */ }
+}
+
+function reducedMotionActive() {
+  return !forceMotionOn() && motionQuery.matches;
+}
+
 function motionAllowed() {
-  return typeof Element.prototype.animate === 'function' && !motionQuery.matches;
+  return typeof Element.prototype.animate === 'function' && !reducedMotionActive();
 }
 
 /** 重启一个一次性的 CSS 动效类；同一元素上的定时器会互相覆盖。 */
@@ -120,7 +141,7 @@ function chooseTheme(theme) {
 const SETTINGS_TABS = {
   appearance: {
     title: '外观',
-    subtitle: '选择黑白或米色的界面风格',
+    subtitle: '选择界面风格与动效偏好',
   },
   playback: {
     title: '播放与音质',
@@ -2736,7 +2757,7 @@ function lyricsCenterActive({ immediate = false } = {}) {
   lyricsScrollTimer = setTimeout(() => { lyricsAutoScrolling = false; }, 700);
   box.scrollTo({
     top,
-    behavior: motionQuery.matches || immediate ? 'auto' : 'smooth',
+    behavior: reducedMotionActive() || immediate ? 'auto' : 'smooth',
   });
 }
 
@@ -2803,7 +2824,7 @@ function lyricsJumpToActive() {
   if (state.lyricsActive >= 0) lyricsCenterActive();
   else {
     const box = $('np-lyrics-scroll');
-    if (box) box.scrollTo({ top: 0, behavior: motionQuery.matches ? 'auto' : 'smooth' });
+    if (box) box.scrollTo({ top: 0, behavior: reducedMotionActive() ? 'auto' : 'smooth' });
   }
 }
 
@@ -4379,6 +4400,7 @@ function syncSettingsUi() {
   const enabled = s.btr_enabled !== false;
   const lossless = $('prefer-lossless');
   if (lossless) lossless.checked = s.prefer_lossless !== false;
+  if ($('force-motion')) $('force-motion').checked = s.force_motion === true;
   if ($('btr-toggle')) $('btr-toggle').checked = enabled;
   // 歌词来源开关：默认都开着，老配置里缺字段也按开启处理
   const onlineLyrics = s.lyrics_online !== false;
@@ -4599,6 +4621,7 @@ async function saveSettings(patch, { quiet = false } = {}) {
   try {
     const s = await api('/api/settings', { method: 'POST', body: JSON.stringify(patch) });
     state.settings = s;
+    applyForceMotion(s.force_motion === true);
     if (!themePersistTimer && THEMES.includes(s.theme) && s.theme !== currentTheme()) {
       applyTheme(s.theme);
     }
@@ -4608,6 +4631,7 @@ async function saveSettings(patch, { quiet = false } = {}) {
     syncSettingsUi();
     if (!quiet) showSettingsToast('设置已保存');
   } catch (err) {
+    applyForceMotion(Boolean(state.settings && state.settings.force_motion));
     syncSettingsUi();
     showSettingsToast(`保存失败：${err.message}`, true);
   }
@@ -4739,6 +4763,8 @@ async function boot() {
     const serverTheme = data.settings && data.settings.theme;
     if (THEMES.includes(serverTheme)) applyTheme(serverTheme);
     else persistTheme(currentTheme());
+    // 动效偏好同理：以服务端为准；老配置没有字段时回到「跟随系统」。
+    applyForceMotion(Boolean(data.settings && data.settings.force_motion));
     syncPreferencesFromSettings(data.settings);
     $('login-tabs').classList.toggle('hidden', !state.desktop);
     renderAccount();
@@ -4935,6 +4961,10 @@ $('settings-volume').addEventListener('input', (evt) => {
 });
 $('autoplay-next').addEventListener('change', (evt) => {
   setPreference({ autoplayNext: evt.target.checked });
+});
+$('force-motion').addEventListener('change', (evt) => {
+  applyForceMotion(evt.target.checked);
+  saveSettings({ force_motion: evt.target.checked });
 });
 $('lyrics-online').addEventListener('change', (evt) => {
   saveSettings({ lyrics_online: evt.target.checked });

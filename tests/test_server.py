@@ -132,6 +132,7 @@ def test_settings_roundtrip(api):
             "autoplay_next": False,
             "hidden_folders": [7, 3, 7],
             "theme": "cream",
+            "force_motion": True,
         },
     )
     data = resp.json()
@@ -140,9 +141,11 @@ def test_settings_roundtrip(api):
     assert data["autoplay_next"] is False
     assert data["hidden_folders"] == [3, 7]
     assert data["theme"] == "cream"
+    assert data["force_motion"] is True
     # /api/state 也给前端带同一份显示设置
     assert api.get("/api/state").json()["settings"]["hidden_folders"] == [3, 7]
     assert api.get("/api/state").json()["settings"]["theme"] == "cream"
+    assert api.get("/api/state").json()["settings"]["force_motion"] is True
     # 未知主题不会写进配置
     assert api.post("/api/settings", json={"theme": "neon"}).status_code == 422
     resp = api.post("/api/settings", json={"concurrency": 999, "volume": 2})
@@ -157,6 +160,7 @@ def test_settings_roundtrip(api):
             "autoplay_next": True,
             "hidden_folders": [],
             "theme": "ink",
+            "force_motion": False,
         },
     )
 
@@ -288,8 +292,17 @@ def test_index_injects_saved_theme(api):
     assert api.post("/api/settings", json={"theme": "cream"}).status_code == 200
     html = api.get("/").text
     assert 'data-theme="cream"' in html
-    assert "preset === 'ink'" in html
+    assert "preset !== 'ink'" in html
     api.post("/api/settings", json={"theme": "ink"})
+
+
+def test_index_injects_force_motion(api):
+    """桌面版端口随机，动效偏好也要首帧注入，避免先按系统偏好渲染一帧。"""
+    assert api.post("/api/settings", json={"force_motion": True}).status_code == 200
+    html = api.get("/").text
+    assert 'data-motion="force"' in html
+    assert "bilimuse.motion" in html
+    api.post("/api/settings", json={"force_motion": False})
 
 
 def test_settings_theme_persist(tmp_path, monkeypatch):
@@ -310,6 +323,26 @@ def test_settings_theme_persist(tmp_path, monkeypatch):
     restored.theme = "neon"
     restored.clamp()
     assert restored.theme is None
+
+
+def test_settings_force_motion_persist(tmp_path, monkeypatch):
+    """动效偏好同样要跨进程保留；非法值回落为跟随系统。"""
+    from bilimuse import config as config_module
+
+    monkeypatch.setattr(config_module, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config_module, "SETTINGS_FILE", tmp_path / "settings.json")
+
+    settings = config_module.Settings()
+    settings.force_motion = True
+    assert settings.save() is True
+
+    restored = config_module.Settings()
+    restored.load()
+    assert restored.force_motion is True
+
+    restored.force_motion = "yes"  # type: ignore[assignment]
+    restored.clamp()
+    assert restored.force_motion is False
 
 
 def test_settings_hidden_folders_persist(tmp_path, monkeypatch):

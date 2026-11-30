@@ -3869,17 +3869,22 @@ html.is-windows .np-header { padding-right: 6px; }
   .np-dock-engine { max-width: 190px; }
 }
 
+/* 系统减弱动效默认全关；设置 → 外观的「始终播放动效」会在 <html> 上
+   写 data-motion="force"，让这里的降级整体失效。 */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  html:not([data-motion="force"]),
+  html:not([data-motion="force"]) *,
+  html:not([data-motion="force"]) *::before,
+  html:not([data-motion="force"]) *::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     animation-delay: 0ms !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
+  html:not([data-motion="force"])::view-transition-group(*),
+  html:not([data-motion="force"])::view-transition-old(*),
+  html:not([data-motion="force"])::view-transition-new(*) {
     animation-duration: 0.001ms !important;
   }
 }

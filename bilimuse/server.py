@@ -905,6 +905,7 @@ class SettingsPatch(BaseModel):
     lyrics_qq: bool | None = None
     hidden_folders: list[int] | None = None
     theme: Literal["ink", "paper", "cream"] | None = None
+    force_motion: bool | None = None
 
 
 @app.get("/api/settings")
@@ -938,6 +939,8 @@ async def api_set_settings(patch: SettingsPatch) -> dict[str, Any]:
         settings.hidden_folders = patch.hidden_folders
     if patch.theme is not None:
         settings.theme = patch.theme
+    if patch.force_motion is not None:
+        settings.force_motion = patch.force_motion
     settings.clamp()
     settings.save()
     # 已解析的音轨也立刻套用新并发
@@ -1004,6 +1007,9 @@ async def index() -> HTMLResponse:
         # 桌面版端口随机，localStorage 保不住主题；由服务端在首帧注入，
         # 避免每次启动先闪一下墨色再切到纸 / 米。
         attrs.append(f'data-theme="{settings.theme}"')
+    if settings.force_motion:
+        # 同上：动效设置也要在首帧生效，否则会先按系统的「减少动态效果」渲染一帧。
+        attrs.append('data-motion="force"')
     if attrs:
         html = html.replace('<html lang="zh-CN"', f'<html lang="zh-CN" {" ".join(attrs)}', 1)
     return HTMLResponse(html)

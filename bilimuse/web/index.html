@@ -14,18 +14,28 @@
   <title>BiliMuse · 收藏夹音乐库</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
-  <!-- 主题在样式表之前落到 <html> 上，避免刷新时闪一下默认配色。
-       服务端已经注入 data-theme（桌面版端口随机，靠 settings.json）时以它为准。 -->
+  <!-- 主题与动效偏好在样式表之前落到 <html> 上，避免刷新时闪一下默认配色、
+       或先按系统的「减少动态效果」渲染一帧。服务端已经注入 data-theme /
+       data-motion（桌面版端口随机，靠 settings.json）时以它为准。 -->
   <script>
     (function () {
-      var preset = document.documentElement.getAttribute('data-theme');
-      if (preset === 'ink' || preset === 'paper' || preset === 'cream') return;
-      var theme = 'ink';
-      try {
-        var saved = localStorage.getItem('bilimuse.theme');
-        if (saved === 'ink' || saved === 'paper' || saved === 'cream') theme = saved;
-      } catch (_) { /* 无痕 / 受限 webview：用默认主题 */ }
-      document.documentElement.setAttribute('data-theme', theme);
+      var root = document.documentElement;
+      var preset = root.getAttribute('data-theme');
+      if (preset !== 'ink' && preset !== 'paper' && preset !== 'cream') {
+        var theme = 'ink';
+        try {
+          var saved = localStorage.getItem('bilimuse.theme');
+          if (saved === 'ink' || saved === 'paper' || saved === 'cream') theme = saved;
+        } catch (_) { /* 无痕 / 受限 webview：用默认主题 */ }
+        root.setAttribute('data-theme', theme);
+      }
+      if (root.getAttribute('data-motion') !== 'force') {
+        var force = false;
+        try {
+          force = localStorage.getItem('bilimuse.motion') === 'force';
+        } catch (_) { /* 无痕 / 受限 webview：跟随系统 */ }
+        if (force) root.setAttribute('data-motion', 'force');
+      }
     })();
   </script>
   <link rel="stylesheet" href="/style.css" />
@@ -747,6 +757,25 @@
                     <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5" /></svg>
                   </span>
                 </button>
+              </div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-group-head">
+                <h3>界面动效</h3>
+                <span>保存在本机</span>
+              </div>
+              <div class="settings-card">
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <div class="setting-title">始终播放动效</div>
+                    <div class="setting-desc">系统开启「减少动态效果」时也保留页面过渡、列表错峰与按压反馈；关闭时跟随系统偏好。</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="force-motion" />
+                    <span></span>
+                  </label>
+                </div>
               </div>
             </div>
 

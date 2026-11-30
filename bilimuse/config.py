@@ -119,12 +119,17 @@ class Settings:
     # 界面风格：墨 / 纸 / 米。None = 还没选过，前端会沿用本机缓存并回写。
     theme: str | None = None
 
+    # 界面动效：忽略系统的「减少动态效果」，始终播放过渡。
+    force_motion: bool = False
+
     def clamp(self) -> None:
         self.concurrency = max(1, min(self.concurrency, 64))
         self.chunk_size = max(64 * 1024, min(self.chunk_size, 8 * 1024 * 1024))
         self.volume = max(0.0, min(float(self.volume), 1.0))
         if self.theme not in THEMES:
             self.theme = None
+        if not isinstance(self.force_motion, bool):
+            self.force_motion = False
         self.hidden_folders = sorted(
             {
                 int(fid)
@@ -148,6 +153,7 @@ class Settings:
             "lyrics_qq": self.lyrics_qq,
             "hidden_folders": list(self.hidden_folders),
             "theme": self.theme,
+            "force_motion": self.force_motion,
         }
 
     def load(self) -> None:
@@ -185,6 +191,8 @@ class Settings:
             self.lyrics_qq = raw["lyrics_qq"]
         if isinstance(raw.get("theme"), str) and raw["theme"] in THEMES:
             self.theme = raw["theme"]
+        if isinstance(raw.get("force_motion"), bool):
+            self.force_motion = raw["force_motion"]
         if isinstance(raw.get("hidden_folders"), list):
             self.hidden_folders = [
                 fid
