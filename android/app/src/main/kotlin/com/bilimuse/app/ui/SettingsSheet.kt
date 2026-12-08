@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -111,6 +112,7 @@ fun SettingsSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .testTag("settings-sheet")
                 .verticalScroll(rememberScrollState())
                 // 设置页内容长时会把 bottom sheet 撑到全屏，不补状态栏内边距的话
                 // 标题会和状态栏图标叠在一起。
@@ -317,7 +319,9 @@ fun SettingsSheet(
                             onTheme(option)
                         },
                         interactionSource = chipInteraction,
-                        modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
+                        modifier = Modifier
+                            .pressScale(chipInteraction, pressedScale = 0.96f)
+                            .testTag("theme-${option.key}"),
                         label = { Text(option.label) },
                         shape = RoundedCornerShape(2.dp),
                         border = BorderStroke(1.dp, if (theme == option) BiliPinkStrong else BiliLine),

@@ -9,18 +9,20 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bilimuse.app.ui.AppTheme
 import com.bilimuse.app.ui.BiliMuseRoot
 import com.bilimuse.app.ui.BiliMuseTheme
 import com.bilimuse.app.ui.MotionProvider
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels()
+
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* 拒绝也不影响播放，只是通知栏不显示 */ }
@@ -33,8 +35,11 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         requestNotificationPermission()
+        // 仅调试包：adb / UI 测试可以用 `--ez demo true` 直接进入演示模式。
+        if (BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_DEMO, false)) {
+            viewModel.enterDemo()
+        }
         setContent {
-            val viewModel: MainViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val theme = AppTheme.fromKey(settings.theme)
             LaunchedEffect(theme) {
@@ -66,5 +71,10 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    companion object {
+        /** debug 构建专用：启动时直接进入演示模式。 */
+        const val EXTRA_DEMO = "demo"
     }
 }

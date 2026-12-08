@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -148,6 +149,7 @@ fun NowPlayingScreen(
     Box(
         Modifier
             .fillMaxSize()
+            .testTag("now-playing")
             .graphicsLayer { translationY = pullOffsetY.value.coerceAtLeast(0f) }
             .background(BiliBg)
             // 盖住下层迷你播放器：点空白处不应穿透到下面的按钮

@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bilimuse.app.data.TrackItem
@@ -105,6 +106,7 @@ fun PlayQueueSheet(
             Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
+                .testTag("queue-sheet")
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
         ) {

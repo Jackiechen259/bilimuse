@@ -141,6 +141,40 @@ CI 或没有 `~/.android/debug.keystore` 的环境也能直接构建：`app/buil
 链路开箱可用；但公开密钥意味着任何人都能伪造同包名 APK，**正式分发请配置自己的
 签名**（见下面「自动更新」里的签名说明）。
 
+## 本地测试环境（模拟器）
+
+本机开发用两条命令，模拟器与其它项目隔离（专用 AVD `BiliMuse_API_36`，固定端口
+`5556`，不会占用默认的 `emulator-5554`）：
+
+```bash
+# 启动可见模拟器 → 增量构建 → 安装 → 直接进入演示模式
+bash scripts/android-test-env.sh dev
+
+# 无窗口启动模拟器，跑 Compose UI 冒烟测试
+bash scripts/android-test-env.sh ui-test
+
+# 其它
+bash scripts/android-test-env.sh doctor   # 检查 SDK / AVD / 加速
+bash scripts/android-test-env.sh stop     # 关闭专用模拟器
+```
+
+Windows PowerShell 用同名包装器：`.\scripts\android-test-env.ps1 dev`。
+
+`dev` 选项：`--headless`（无窗口）、`--no-build`（跳过构建）、`--no-launch`（只装不启动）。
+每次改完代码重跑同一条命令即可；覆盖安装会保留登录态和设置。
+
+首次运行会自动创建 AVD，需要本机已有系统镜像
+`system-images;android-36;google_apis;x86_64` 与 `pixel_8` 设备档。启动日志在
+`android/build/emulator-5556.log`。模拟器默认用 ANGLE（D3D11）渲染；如果窗口创建后
+立即退出，可改用纯软件渲染：`BILIMUSE_GPU=swiftshader_indirect bash scripts/android-test-env.sh dev`。
+
+`ui-test` 先 `pm clear` 应用数据，再以 `ANDROID_SERIAL=emulator-5556` 运行
+`:app:connectedDebugAndroidTest`，只操作专用模拟器。冒烟覆盖：演示书库 → 播放第一首 →
+播放页 → 播放队列 → 点第二首切歌 → 歌词页 → 设置里切换三套主题。报告在
+`android/app/build/reports/androidTests/connected/index.html`。
+
+`dev` 的演示直达依赖 debug 构建的 `demo` intent extra，release 构建会忽略该参数。
+
 ## Android Auto（车机）
 
 安卓版通过 Media3 的 `MediaLibraryService` 向 Android Auto 暴露一个媒体库树：
@@ -482,6 +516,9 @@ B 站的密码登录和短信登录都强制要求极验 `validate`/`seccode`（
 
 测试里的假 CDN 是真正的 `MockWebServer`，按连接限速并支持 Range，不是 mock 引擎内部。
 
+模拟器上的 Compose UI 冒烟（`DemoSmokeTest`）另走 `bash scripts/android-test-env.sh ui-test`，
+覆盖演示书库、播放、播放页、队列切歌、歌词与三套主题，细节见「本地测试环境」。
+
 ## 已验证
 
 - `:app:assembleDebug` 成功，产物 `app-debug.apk` 约 14 MB
@@ -503,9 +540,9 @@ B 站的密码登录和短信登录都强制要求极验 `validate`/`seccode`（
 
 ## 已知限制
 
-- 开发机没有可用的 KVM，**尚未在真机/模拟器上做完整的扫码 → 播放回归**；目前已验证编译、
-  JVM 测试、真实二维码接口与模拟器上的演示播放。第一次装到手机上建议先用「演示模式」
-  确认播放链路；本次扁平改版没有设备可截图，`assets/android*.png` 待补
+- 专用模拟器已经能跑演示链路和 Compose UI 冒烟（见「本地测试环境」），但**真实账号的
+  扫码 → 播放回归仍未做**（当前没有连接真机）。第一次装到手机上建议先用「演示模式」
+  确认播放链路；`assets/android*.png` 仍是改版前的截图，待有设备时补拍
 - 自动更新需要 Release 已发布且包含 APK 资产；草稿 / Pre-release 不会被应用看到
 - Android 要求用户在系统安装器里确认，无法像桌面版那样静默安装；下载过程也不驻留后台服务
 - 自动更新的系统安装器、未知来源授权流程尚未在真机上回归（开发机没有可用 KVM）

@@ -131,6 +131,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 产物在 `android/app/build/outputs/apk/debug/app-debug.apk`（约 14 MB，minSdk 26，
 targetSdk 35）。架构、移植细节、测试与已知限制见 [docs/ANDROID.md](docs/ANDROID.md)。
 
+本机测试可以一条命令起专用模拟器并直达演示模式（不占用默认的 `emulator-5554`）：
+
+```bash
+bash scripts/android-test-env.sh dev
+```
+
+自动化 UI 冒烟：`bash scripts/android-test-env.sh ui-test`。说明见
+[docs/ANDROID.md](docs/ANDROID.md#本地测试环境模拟器)。
+
 安卓版内置 GitHub Releases 自动更新：启动时静默检查（可关），设置页里也能手动检查；
 下载后校验 APK 的包名、版本与签名，再调起系统安装器。发布流程、versionCode 规则和
 签名密钥配置见 [docs/ANDROID.md](docs/ANDROID.md#自动更新github-releases)。

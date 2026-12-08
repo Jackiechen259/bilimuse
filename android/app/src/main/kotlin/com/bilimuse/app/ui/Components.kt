@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -421,6 +422,7 @@ fun MiniPlayer(
     Column(
         Modifier
             .fillMaxWidth()
+            .testTag("mini-player")
             .background(BiliPanel)
             .navigationBarsPadding(),
     ) {
