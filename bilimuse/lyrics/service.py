@@ -1,32 +1,21 @@
-"""歌词：LRC 解析、标题匹配、来源阶梯、缓存与偏好。
-
-契约见 docs/LYRICS.md。两条原则贯穿全文件：
-
-1. 不伪造歌词：每行歌词都说清来源，找不到就返回 ``status="none"``。
-2. 歌词永远不能影响播放：所有远端错误都在这里降级，调用方只需兜底。
-
-来源阶梯：本地 LRC → 用户锁定（pin）→ B 站人工字幕 → LRCLIB → B 站 AI 字幕 → none。
-"""
+"""歌词解析服务：来源阶梯、本地 LRC、磁盘缓存、偏好与自动偏移校准。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import re
-import threading
+import sys
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import httpx
 
-from . import config
-from .api import BiliClient
-from .lyrics_offset import estimate_offset
-from .lyrics_providers import (
+from .. import config
+from ..api import BiliClient
+from ..lyrics_offset import estimate_offset
+from ..lyrics_providers import (
     PROVIDER_SOURCES,
     LyricsProvider,
     NeteaseProvider,
@@ -35,863 +24,56 @@ from .lyrics_providers import (
     search_keywords,
     valid_source_id,
 )
-
-# ---------------------------------------------------------------- 常量
-
-LRCLIB_API = "https://lrclib.net/api"
-LRCLIB_UA = f"BiliMuse/{config.VERSION} (https://github.com/Jackiechen259/bilimuse)"
-
-BVID_RE = re.compile(r"^[A-Za-z0-9]{1,24}$")
-DEMO_BVIDS = ("DEMO0001", "DEMO0002", "DEMO0003")
-
-MAX_LRC_BYTES = 256 * 1024
-MAX_LRC_LINES = 2000
-MAX_CANDIDATES = 3
-MAX_QUERIES = 4
-MIN_AI_LINES = 4
-# 远端响应体积上限（LRCLIB / B 站字幕）：4 MB，防止异常响应占满内存
-MAX_REMOTE_BYTES = 4 * 1024 * 1024
-
-CACHE_VERSION = 3
-CACHE_TTL = 30 * 24 * 3600  # 命中缓存 30 天
-MISS_TTL = 6 * 3600  # 未命中缓存 6 小时
-
-MATCH_THRESHOLD = 0.62
-TRACK_THRESHOLD = 0.7
-# LRCLIB 查询：每次解析最多 4 条并行，整轮总预算 7 秒
-LRCLIB_CONCURRENCY = 4
-LRCLIB_BUDGET = 7.0
-# 查询结果内存缓存：正结果 1 小时、空结果 10 分钟，最多 128 条
-SEARCH_TTL = 3600.0
-SEARCH_MISS_TTL = 600.0
-SEARCH_CACHE_MAX = 128
-# B 站轨道探测短缓存：换源面板紧跟着解析打开时不再重复请求
-BILI_TRACKS_TTL = 60.0
-# 换源面板复用最近一次解析结果，避免重复探测 B 站与 LRCLIB
-PROBE_SNAPSHOT_TTL = 300.0
-# 视频与曲目时长差超过这个值通常不是同一版本（前奏/口白仍允许 45s 以内）
-MAX_DURATION_DIFF = 45.0
-# 标题里出现这些词说明是伴奏/器乐版本，即使 LRCLIB 没标 instrumental 也不用
-_INSTRUMENTAL_TITLE_RE = re.compile(
-    r"伴奏|纯音乐|off\s*vocal|instrumental|karaoke|(?<![a-z])inst(?![a-z])"
+from .lrc import parse_lrc_file, parse_lrc_text
+from .matching import _duration_diff, _merge_record, clean_title, query_plan, rank_matches, title_candidates
+from .models import (
+    BILI_TRACKS_TTL,
+    CACHE_TTL,
+    CACHE_VERSION,
+    LRCLIB_API,
+    LRCLIB_BUDGET,
+    LRCLIB_CONCURRENCY,
+    LYRIC_FETCH_BUDGET,
+    LYRIC_FETCH_TOP,
+    MAX_LRC_BYTES,
+    MAX_LRC_LINES,
+    MAX_REMOTE_BYTES,
+    MAX_SEARCH_RESULTS_PER_SOURCE,
+    MAX_SEARCH_RESULTS_TOTAL,
+    MISS_TTL,
+    ONLINE_SEARCH_BUDGET,
+    PIN_SOURCES,
+    PROBE_SNAPSHOT_TTL,
+    PROVIDER_CONCURRENCY,
+    SEARCH_CACHE_MAX,
+    SEARCH_MISS_TTL,
+    SEARCH_PANEL_BUDGET,
+    SEARCH_TTL,
+    SOURCE_PRIORITY,
+    LyricLine,
+    LyricsError,
+    _PREFS_LOCK,
+    _UNSET,
+    _apply_offset_source,
+    _as_float,
+    _clean_pin_duration,
+    _clean_pin_text,
+    _empty_available,
+    _id_sort_key,
+    _ok_result,
+    _with_pin,
+    clamp_offset,
+    demo_lines,
+    is_demo_bvid,
+    is_valid_bvid,
+    none_result,
 )
+from .subtitles import _bili_kind, _matched, _pick_bili_tracks, _record_lines, _search_items, subtitle_lines
 
-OFFSET_MIN = -30.0
-OFFSET_MAX = 30.0
 
-PIN_SOURCES = ("local", "bili", "lrclib", "netease", "qq", "demo")
-
-PROVIDER_SOURCE_LABELS = {"netease": "网易云音乐", "qq": "QQ 音乐"}
-SOURCE_PRIORITY = {"lrclib": 0, "netease": 1, "qq": 2}
-ONLINE_SEARCH_BUDGET = 7.0
-SEARCH_PANEL_BUDGET = 6.0
-LYRIC_FETCH_BUDGET = 3.0
-LYRIC_FETCH_TOP = 5
-# 每个在线来源（网易云 / QQ）同时最多 2 个请求，搜索与歌词拉取共用这一上限
-PROVIDER_CONCURRENCY = 2
-MAX_SEARCH_RESULTS_PER_SOURCE = 5
-MAX_SEARCH_RESULTS_TOTAL = 15
-
-LRCLIB_SOURCE_LABELS = {
-    "local": "本地歌词",
-    "lrclib": "LRCLIB",
-    "demo": "演示歌词",
-}
-
-# 时间标签：[mm:ss]、[mm:ss.x]、[mm:ss.xx]、[mm:ss.xxx]、[m:ss]
-TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:\.(\d{1,3}))?\]")
-OFFSET_RE = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
-META_LINE_RE = re.compile(r"^\[[A-Za-z#]+:[^\]]*\]$")
-# 占位内容：「♪ 音乐 ♪」「音乐」「音」
-PLACEHOLDER_RE = re.compile(r"^[♪♫\s]*音乐?[♪♫\s]*$")
-# B 站 AI 字幕用这些符号标出一句完整唱词的边界
-MUSIC_MARKS = ("♪", "♫", "♬", "♩")
-
-NOISE_WORDS = (
-    "4K",
-    "1080P",
-    "60帧",
-    "高音质",
-    "无损",
-    "官方",
-    "MV",
-    "PV",
-    "纯享",
-    "完整版",
-    "现场",
-    "Live",
-    "中文字幕",
-    "动态歌词",
-    "HD",
-    "HQ",
-    "首播",
-    "臻享",
-    "花絮",
-    "翻唱",
-    "伴奏",
-    "纯音乐",
-    "合集",
-    "无损音质",
-)
-# 标题里只去符号、保留内容的引号：《》「」『』
-_TITLE_QUOTE_RE = re.compile(r"《([^》]*)》|「([^」]*)」|『([^』]*)』")
-# 版本/画质标签：整段（含内容）去掉
-_BRACKET_RE = re.compile(r"【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)")
-# feat. 子句不属于曲名（遇到分隔符/括号即止）；前后加词边界，避免误伤 "Soft Rain"
-_FEAT_RE = re.compile(
-    r"(?i)(?<![a-z])(?:feat\.?|ft\.?|featuring)(?![a-z])\s+"
-    r"[^)\]）】,，/、;；|\-–—]+"
-)
-# 歌手串里的多歌手分隔符；feat./ft. 同样要有词边界，避免拆开 "Daft Punk"
-_ARTIST_SPLIT_RE = re.compile(
-    r"(?i)\s*(?:(?<![a-z])(?:feat\.?|ft\.?|featuring)(?![a-z])|,|&|/|、|;|；)\s*"
-)
-_SEPARATOR_RE = re.compile(r"\s*[-—–－]\s*")
-
-DEMO_LINES: tuple[tuple[int, str], ...] = (
-    (2_000, "这是 45 秒的合成器演示音轨"),
-    (7_000, "由本地 BTR 引擎分块并发加载"),
-    (12_000, "右下角可以看到节点与实时速度"),
-    (17_000, "关闭多线程，缓冲会明显变慢"),
-    (22_000, "歌词来自本机演示数据"),
-    (27_000, "不访问网络，也不属于任何歌曲"),
-    (32_000, "打开设置可以切换三套界面风格"),
-    (37_000, "按 L 可以随时收起歌词"),
-)
-
-_UNSET = object()
-
-# 偏好文件的读改写跨线程事务：解析在 await 处挂起时，用户可能同时 POST 手动偏移
-_PREFS_LOCK = threading.RLock()
-
-
-class LyricsError(RuntimeError):
-    """歌词内容/来源不可用（内部用，最终都降级成 status=none）。"""
-
-
-@dataclass
-class LyricLine:
-    t: float
-    text: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"t": round(float(self.t), 3), "text": self.text}
-
-
-# ---------------------------------------------------------------- 基础工具
-
-
-def is_valid_bvid(bvid: Any) -> bool:
-    return isinstance(bvid, str) and bool(BVID_RE.match(bvid))
-
-
-def is_demo_bvid(bvid: Any) -> bool:
-    return isinstance(bvid, str) and bvid in DEMO_BVIDS
-
-
-def demo_lines() -> list[LyricLine]:
-    return [LyricLine(millis / 1000.0, text) for millis, text in DEMO_LINES]
-
-
-def clamp_offset(value: Any) -> float:
-    try:
-        offset = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return max(OFFSET_MIN, min(OFFSET_MAX, offset))
-
-
-def source_label(source: str, kind: str = "") -> str:
-    if source == "bili":
-        return "B 站字幕（人工）" if kind == "manual" else "B 站字幕（AI 转写）"
-    if source in PROVIDER_SOURCE_LABELS:
-        return PROVIDER_SOURCE_LABELS[source]
-    return LRCLIB_SOURCE_LABELS.get(source, "")
-
-
-def _as_float(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _clean_pin_text(value: Any) -> str | None:
-    """pin 元数据写入前统一成去空白字符串；空串视为没有值。"""
-    text = str(value).strip()
-    return text or None
-
-
-def _clean_pin_duration(value: Any) -> int | None:
-    """pin 时长统一成非负整数；0 视为没有值（与偏好读取保持一致）。"""
-    try:
-        duration = int(_as_float(value))
-    except (ValueError, OverflowError):
-        return None
-    return max(0, duration) or None
-
-
-def _id_sort_key(value: Any) -> tuple[int, Any]:
-    text = str(value or "")
-    return (0, int(text)) if text.isdigit() else (1, text)
-
-
-def _empty_available() -> dict[str, Any]:
-    return {
-        "local": False,
-        "bili": False,
-        "lrclib": False,
-        "netease": False,
-        "qq": False,
-    }
-
-
-def none_result(
-    reason: str = "not_found",
-    *,
-    offset: float = 0.0,
-    available: dict[str, Any] | None = None,
-    cached: bool = False,
-) -> dict[str, Any]:
-    return {
-        "status": "none",
-        "source": "",
-        "source_label": "",
-        "synced": False,
-        "offset": clamp_offset(offset),
-        "lines": [],
-        "meta": {
-            "matched": None,
-            "available": dict(available or _empty_available()),
-            "cached": cached,
-            "offset_source": "",
-            "auto_offset": None,
-            "auto_offset_confidence": None,
-        },
-        "reason": reason,
-    }
-
-
-def _ok_result(
-    source: str,
-    kind: str,
-    lines: Iterable[LyricLine],
-    synced: bool,
-    *,
-    offset: float = 0.0,
-    matched: dict[str, Any] | None = None,
-    available: dict[str, Any] | None = None,
-    cached: bool = False,
-) -> dict[str, Any]:
-    return {
-        "status": "ok",
-        "source": source,
-        "source_label": source_label(source, kind),
-        "synced": bool(synced),
-        "offset": clamp_offset(offset),
-        "lines": [line.to_dict() for line in lines],
-        "meta": {
-            "matched": matched,
-            "available": dict(available or _empty_available()),
-            "cached": cached,
-            "offset_source": "",
-            "auto_offset": None,
-            "auto_offset_confidence": None,
-        },
-        "reason": "",
-    }
-
-
-def _with_pin(result: dict[str, Any], prefs: dict[str, Any]) -> dict[str, Any]:
-    """把当前的 pin 写进 meta；ok / none / 缓存命中都要带，前端据此展示锁定来源。"""
-    pin = prefs.get("pin")
-    meta = dict(result.get("meta") or {})
-    meta["pin"] = dict(pin) if isinstance(pin, dict) else None
-    result["meta"] = meta
-    return result
-
-
-def _apply_offset_source(
-    result: dict[str, Any], prefs: dict[str, Any]
-) -> dict[str, Any]:
-    """按当前偏好写 meta.offset_source；auto_offset 等字段缺省补 null。"""
-    meta = dict(result.get("meta") or {})
-    mode = str(prefs.get("offset_mode") or "auto")
-    if mode == "manual":
-        meta["offset_source"] = "manual"
-    else:
-        meta["offset_source"] = "auto" if _as_float(prefs.get("offset")) else ""
-    meta.setdefault("auto_offset", None)
-    meta.setdefault("auto_offset_confidence", None)
-    result["meta"] = meta
-    return result
-
-
-# ---------------------------------------------------------------- LRC 解析
-
-
-def decode_lrc(raw: bytes) -> str:
-    """编码回退：utf-8-sig → gbk → utf-8(replace)。"""
-    for encoding in ("utf-8-sig", "gbk"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", errors="replace")
-
-
-def _tag_seconds(match: re.Match[str]) -> float:
-    minutes = int(match.group(1))
-    seconds = int(match.group(2))
-    fraction = match.group(3) or ""
-    millis = int(fraction) / (10 ** len(fraction)) if fraction else 0.0
-    return minutes * 60 + seconds + millis
-
-
-def _blank_kept_indexes(texts: list[str]) -> list[int]:
-    """保留文本索引：中间连续空行最多 2 个，首尾空行全部裁掉。"""
-    kept: list[int] = []
-    blank_run = 0
-    for index, text in enumerate(texts):
-        if text:
-            blank_run = 0
-            kept.append(index)
-        else:
-            blank_run += 1
-            if blank_run <= 2:
-                kept.append(index)
-    while kept and not texts[kept[0]]:
-        kept.pop(0)
-    while kept and not texts[kept[-1]]:
-        kept.pop()
-    return kept
-
-
-def _trim_blank_lines(lines: list[LyricLine]) -> list[LyricLine]:
-    """裁掉首尾空行，中间连续空行最多保留 2 个（参与滚动）。"""
-    return [
-        lines[index] for index in _blank_kept_indexes([line.text for line in lines])
-    ]
-
-
-def parse_lrc_text(text: str) -> tuple[list[LyricLine], bool]:
-    """解析 LRC，返回 (按时间升序去重的行, 是否带时间轴)。"""
-    if not isinstance(text, str):
-        return [], False
-    text = text.lstrip("\ufeff")
-
-    offset_seconds = 0.0
-    offsets = OFFSET_RE.findall(text)
-    if offsets:
-        try:
-            offset_seconds = int(offsets[-1]) / 1000.0
-        except (TypeError, ValueError):
-            offset_seconds = 0.0
-
-    timed: list[tuple[float, str]] = []
-    plain: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            # 保留空行（同步歌词里空行参与滚动；纯文本歌词同样按行展示）
-            plain.append("")
-            continue
-        if line.startswith("#"):
-            continue
-        matches = list(TIME_TAG_RE.finditer(line))
-        if matches:
-            lyric = line[matches[-1].end():].strip()
-            for match in matches:
-                timed.append((_tag_seconds(match) + offset_seconds, lyric))
-            continue
-        if META_LINE_RE.match(line):
-            continue
-        plain.append(line)
-
-    if not timed:
-        # 没有任何时间标签：静态歌词，按行原样展示（t 只是序号占位）
-        kept = [plain[index] for index in _blank_kept_indexes(plain)]
-        return [LyricLine(float(index), lyric) for index, lyric in enumerate(kept)], False
-
-    seen: set[tuple[float, str]] = set()
-    lines: list[LyricLine] = []
-    for raw_time, lyric in timed:
-        t = max(0.0, round(raw_time, 3))
-        key = (t, lyric)
-        if key in seen:
-            continue
-        seen.add(key)
-        lines.append(LyricLine(t, lyric))
-    lines.sort(key=lambda item: item.t)
-    return _trim_blank_lines(lines)[:MAX_LRC_LINES], True
-
-
-def parse_lrc_bytes(raw: bytes) -> tuple[list[LyricLine], bool]:
-    if len(raw) > MAX_LRC_BYTES:
-        raise ValueError("歌词文件超过 256 KB")
-    return parse_lrc_text(decode_lrc(raw))
-
-
-def parse_lrc_file(path: Path) -> tuple[list[LyricLine], bool]:
-    return parse_lrc_bytes(Path(path).read_bytes())
-
-
-# ---------------------------------------------------------------- 标题清洗与匹配
-
-
-def normalize_text(text: Any) -> str:
-    """全角转半角 + 统一小写 + 压缩空白。"""
-    if text is None:
-        return ""
-    chars: list[str] = []
-    for char in str(text):
-        code = ord(char)
-        if code == 0x3000:
-            chars.append(" ")
-        elif 0xFF01 <= code <= 0xFF5E:
-            chars.append(chr(code - 0xFEE0))
-        else:
-            chars.append(char)
-    return re.sub(r"\s+", " ", "".join(chars)).strip().casefold()
-
-
-def _strip_noise(text: str) -> str:
-    for word in sorted(NOISE_WORDS, key=len, reverse=True):
-        token = word.casefold()
-        if re.fullmatch(r"[a-z0-9]+", token):
-            text = re.sub(
-                rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", " ", text
-            )
-        else:
-            text = text.replace(token, " ")
-    return text
-
-
-def clean_title(title: Any) -> str:
-    """把 B 站标题洗成适合搜曲库的文本；《》「」『』 里的歌名要保留。"""
-    text = normalize_text(title)
-    text = _FEAT_RE.sub(" ", text)
-    # 《起风了》→ 起风了（保留内容）；「」『』 同理，其余括号里的通常是噪声标签，整段去掉
-    text = _TITLE_QUOTE_RE.sub(lambda match: f" {match.group(1) or match.group(2) or match.group(3)} ", text)
-    text = _BRACKET_RE.sub(" ", text)
-    text = _strip_noise(text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = _SEPARATOR_RE.sub(" - ", text)
-    return text.strip(" -")
-
-
-def title_candidates(title: Any, upper: Any = "") -> list[tuple[str, str]]:
-    """生成最多三个 (歌名, 歌手) 候选；歌手为空时由调用方用 UP 主名提示。"""
-    raw = str(title or "").strip()
-    if not raw:
-        return []
-
-    candidates: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-
-    def add(track: str, artist: str) -> None:
-        track = track.strip()
-        artist = artist.strip()
-        if not track:
-            return
-        key = (normalize_text(track), normalize_text(artist))
-        if key in seen:
-            return
-        seen.add(key)
-        candidates.append((track, artist))
-
-    cleaned = clean_title(raw)
-    parts = [part.strip() for part in _SEPARATOR_RE.split(cleaned) if part.strip()]
-    if len(parts) >= 2:
-        # 常见有「歌名 - 歌手」和「歌手 - 歌名」两种写法，两种顺序都作为候选；
-        # 最终由 LRCLIB 打分决定哪条可信。
-        add(parts[0], parts[1])
-        if normalize_text(parts[0]) != normalize_text(parts[1]):
-            add(parts[1], parts[0])
-
-    normalized = normalize_text(raw)
-    quote = _TITLE_QUOTE_RE.search(normalized)
-    if quote and _quote_content(quote).strip():
-        outside = clean_title(_TITLE_QUOTE_RE.sub(" ", normalized))
-        add(_quote_content(quote), outside)
-
-    if not candidates and cleaned:
-        add(cleaned, "")
-
-    return candidates[:MAX_CANDIDATES]
-
-
-def query_plan(
-    candidates: list[tuple[str, str]], cleaned_title: str
-) -> list[dict[str, str]]:
-    """LRCLIB 查询计划：前两个候选带歌手、完整标题、第一个候选单独曲名。"""
-    plan: list[dict[str, str]] = []
-
-    def add(params: dict[str, str]) -> None:
-        if params and params not in plan:
-            plan.append(params)
-
-    for track, artist in candidates[:2]:
-        params = {"track_name": track}
-        if artist:
-            params["artist_name"] = artist
-        add(params)
-    if cleaned_title:
-        add({"q": cleaned_title})
-    if candidates:
-        add({"track_name": candidates[0][0]})
-    return plan[:MAX_QUERIES]
-
-
-def similarity(left: Any, right: Any) -> float:
-    """0–1：完全相等 1.0，包含 0.8，否则字符二元组 Jaccard 重合率。"""
-    left_text = normalize_text(left)
-    right_text = normalize_text(right)
-    if not left_text or not right_text:
-        return 0.0
-    if left_text == right_text:
-        return 1.0
-    if left_text in right_text or right_text in left_text:
-        return 0.8
-    left_grams = {left_text[i: i + 2] for i in range(len(left_text) - 1)} or {left_text}
-    right_grams = {right_text[i: i + 2] for i in range(len(right_text) - 1)} or {right_text}
-    return len(left_grams & right_grams) / len(left_grams | right_grams)
-
-
-def _quote_content(match: re.Match[str]) -> str:
-    return match.group(1) or match.group(2) or match.group(3) or ""
-
-
-def artist_score(candidate: Any, actual: Any) -> float:
-    """歌手：与候选或 UP 主归一化后相等 0.9、包含 0.5，否则 0。
-
-    歌手串可能写成 `A feat. B` / `A & B` / `A、B`：按分隔符拆成多个名字后交叉比较。
-    """
-    candidate_text = normalize_text(candidate)
-    actual_text = normalize_text(actual)
-    if not candidate_text or not actual_text:
-        return 0.0
-    if candidate_text == actual_text:
-        return 0.9
-
-    def components(text: str) -> list[str]:
-        return [part.strip() for part in _ARTIST_SPLIT_RE.split(text) if part.strip()]
-
-    left = components(candidate_text)
-    right = components(actual_text)
-    if any(a == b for a in left for b in right):
-        return 0.9
-    if candidate_text in actual_text or actual_text in candidate_text:
-        return 0.5
-    if any(a in b or b in a for a in left for b in right):
-        return 0.5
-    return 0.0
-
-
-def duration_score(candidate_duration: Any, video_duration: Any) -> float:
-    """时长差 ≤ 2s 满分，之后每多 60s 扣 1，最多扣到 0。"""
-    video = _as_float(video_duration)
-    candidate = _as_float(candidate_duration)
-    if video <= 0 or candidate <= 0:
-        return 1.0
-    diff = abs(candidate - video)
-    if diff <= 2:
-        return 1.0
-    return max(0.0, 1.0 - (diff - 2) / 60.0)
-
-
-def score_record(
-    record: Any,
-    track: Any,
-    artist: Any = "",
-    upper: Any = "",
-    video_duration: Any = 0,
-) -> float:
-    """单条 LRCLIB 记录对某个候选的得分：track*0.6 + artist*0.2 + duration*0.2。"""
-    if not isinstance(record, dict):
-        return 0.0
-    track_part = similarity(record.get("trackName"), track)
-    artist_part = 0.0
-    for name in (artist, upper):
-        if str(name or "").strip():
-            artist_part = max(artist_part, artist_score(name, record.get("artistName")))
-    return (
-        track_part * 0.6
-        + artist_part * 0.2
-        + duration_score(record.get("duration"), video_duration) * 0.2
-    )
-
-
-def _duration_diff(candidate_duration: Any, video_duration: Any) -> float:
-    video = _as_float(video_duration)
-    candidate = _as_float(candidate_duration)
-    if video <= 0 or candidate <= 0:
-        return float("inf")
-    return abs(candidate - video)
-
-
-def _merge_record(
-    existing: dict[str, Any], incoming: dict[str, Any]
-) -> dict[str, Any]:
-    """同一 id 被多个查询返回时，优先保留真正带歌词的那一份。"""
-    for field in ("syncedLyrics", "plainLyrics"):
-        if not str(existing.get(field) or "").strip() and str(
-            incoming.get(field) or ""
-        ).strip():
-            return incoming
-    return existing
-
-
-def _is_instrumental(record: dict[str, Any]) -> bool:
-    if record.get("instrumental"):
-        return True
-    return bool(_INSTRUMENTAL_TITLE_RE.search(normalize_text(record.get("trackName"))))
-
-
-def _artist_conflicts(
-    artist: Any, record_artist: Any, upper: Any
-) -> bool:
-    """标题解析出的歌手与记录歌手明确冲突时拒绝；UP 主名能对上就不算冲突。"""
-    candidate_artist = normalize_text(artist)
-    actual_artist = normalize_text(record_artist)
-    if not candidate_artist or not actual_artist:
-        return False
-    if artist_score(candidate_artist, actual_artist) > 0:
-        return False
-    return artist_score(upper, actual_artist) <= 0
-
-
-def rank_matches(
-    records: Iterable[Any],
-    candidates: list[tuple[str, str]],
-    upper: Any = "",
-    video_duration: Any = 0,
-    *,
-    require_lyrics: bool = True,
-) -> list[tuple[dict[str, Any], float]]:
-    """过滤并排序在线来源记录；第一条就是 pick_match 以前返回的最佳记录。
-
-    ``require_lyrics=False`` 时允许没有歌词的元数据候选（在线来源先择优再取词）。
-    过滤：器乐/伴奏、没有可用歌词（仅在 require_lyrics 时）、标题歌手冲突、
-    时长差 > 45s。排序：总分降序 → 有同步歌词优先 → 时长更近 → id（数字按数值）小。
-    """
-    video = _as_float(video_duration)
-    ranked: list[tuple[dict[str, Any], float, bool, float, float]] = []
-    for record in records or []:
-        if not isinstance(record, dict) or _is_instrumental(record):
-            continue
-        lines, synced = _record_lines(record)
-        if require_lyrics and not lines:
-            continue
-        record_duration = _as_float(record.get("duration"))
-        if video > 0 and record_duration > 0 and abs(record_duration - video) > MAX_DURATION_DIFF:
-            continue
-        best: float | None = None
-        for track, artist in candidates:
-            if similarity(record.get("trackName"), track) < TRACK_THRESHOLD:
-                continue
-            if _artist_conflicts(artist, record.get("artistName"), upper):
-                continue
-            score = score_record(record, track, artist, upper, video)
-            if score < MATCH_THRESHOLD:
-                continue
-            if best is None or score > best:
-                best = score
-        if best is None:
-            continue
-        ranked.append(
-            (
-                record,
-                best,
-                bool(synced),
-                _duration_diff(record.get("duration"), video),
-                _id_sort_key(record.get("id")),
-            )
-        )
-    ranked.sort(key=lambda item: (-item[1], not item[2], item[3], item[4]))
-    return [(record, score) for record, score, _synced, _diff, _id in ranked]
-
-
-def pick_match(
-    records: Iterable[Any],
-    candidates: list[tuple[str, str]],
-    upper: Any = "",
-    video_duration: Any = 0,
-) -> tuple[dict[str, Any], float] | None:
-    """从一批 LRCLIB 结果里挑最可信的一条；保留原签名供旧调用方使用。"""
-    ranked = rank_matches(records, candidates, upper, video_duration)
-    return ranked[0] if ranked else None
-
-
-# ---------------------------------------------------------------- B 站字幕转换
-
-
-def _strip_music_marks(text: str) -> str:
-    """去掉 AI 字幕里的 ♪ 标记，并把因此产生的多余空白压成一个空格。"""
-    for mark in MUSIC_MARKS:
-        text = text.replace(mark, " ")
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def subtitle_lines(body: Iterable[Any], *, ai: bool = False) -> list[LyricLine]:
-    """把字幕 JSON 的 body[{from,to,content}] 转成歌词行。
-
-    AI 字幕是句子级碎片：相邻间隔 ≤ 0.3s、合并后 ≤ 24 字、总跨度 ≤ 8s 时
-    合并成一行，时间取第一段的 from。合并后不足 4 行视为没有歌词。
-    """
-    segments: list[tuple[float, float, str, bool]] = []
-    for item in body or []:
-        if not isinstance(item, dict):
-            continue
-        raw = str(item.get("content") or "").strip()
-        if not raw or PLACEHOLDER_RE.match(raw):
-            continue
-        if ai:
-            # B 站 AI 字幕会把整句歌词包在 ♪ 里，这些标记只是分段提示，不该展示；
-            # 带标记的段本身是一句完整的唱词，不再和相邻碎片合并。
-            text = _strip_music_marks(raw)
-            standalone = any(mark in raw for mark in MUSIC_MARKS)
-            if not text:
-                continue
-        else:
-            text = raw
-            standalone = False
-        try:
-            start = max(0.0, float(item.get("from")))
-        except (TypeError, ValueError):
-            continue
-        end = max(start, _as_float(item.get("to")))
-        segments.append((round(start, 3), round(end, 3), text, standalone))
-    if not segments:
-        return []
-
-    if not ai:
-        seen: set[tuple[float, str]] = set()
-        lines: list[LyricLine] = []
-        for start, _end, text, _alone in segments:
-            key = (start, text)
-            if key in seen:
-                continue
-            seen.add(key)
-            lines.append(LyricLine(start, text))
-        lines.sort(key=lambda item: item.t)
-        return lines[:MAX_LRC_LINES]
-
-    merged: list[LyricLine] = []
-    cur_start, cur_end, cur_text, cur_alone = segments[0]
-    for start, end, text, alone in segments[1:]:
-        if (
-            not cur_alone
-            and not alone
-            and start - cur_end <= 0.3
-            and len(cur_text) + len(text) <= 24
-            and max(cur_end, end) - cur_start <= 8.0
-        ):
-            cur_text += text
-            cur_end = max(cur_end, end)
-            continue
-        merged.append(LyricLine(cur_start, cur_text))
-        cur_start, cur_end, cur_text = start, end, text
-    merged.append(LyricLine(cur_start, cur_text))
-    merged.sort(key=lambda item: item.t)
-    if len(merged) < MIN_AI_LINES:
-        return []
-    return merged[:MAX_LRC_LINES]
-
-
-def _bili_kind(tracks: Iterable[Any] | None) -> str:
-    """人工字幕优先；没有人工时看有没有 AI 中文轨道。"""
-    manual = False
-    ai = False
-    for track in tracks or []:
-        if not isinstance(track, dict):
-            continue
-        lan = str(track.get("lan") or "")
-        if lan.startswith("ai-"):
-            ai = True
-        else:
-            manual = True
-    if manual:
-        return "manual"
-    return "ai" if ai else ""
-
-
-def _pick_bili_tracks(
-    tracks: Iterable[Any] | None,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """人工字幕优先，AI 里再优先 ai-zh（契约要求），其余 ai-* 兜底。"""
-    manual = None
-    ai_zh = None
-    ai_other = None
-    for track in tracks or []:
-        if not isinstance(track, dict):
-            continue
-        lan = str(track.get("lan") or "")
-        if not lan.startswith("ai-"):
-            if manual is None:
-                manual = track
-            continue
-        if lan == "ai-zh":
-            if ai_zh is None:
-                ai_zh = track
-        elif ai_other is None:
-            ai_other = track
-    return manual, ai_zh or ai_other
-
-
-def _record_lines(record: dict[str, Any]) -> tuple[list[LyricLine], bool]:
-    synced_text = record.get("syncedLyrics")
-    if isinstance(synced_text, str) and synced_text.strip():
-        try:
-            lines, synced = parse_lrc_text(synced_text)
-        except ValueError:
-            lines, synced = [], False
-        if lines:
-            return lines, synced
-    plain = record.get("plainLyrics")
-    if isinstance(plain, str) and plain.strip():
-        lines = [
-            LyricLine(float(index), part.strip())
-            for index, part in enumerate(plain.splitlines())
-            if part.strip()
-        ]
-        if lines:
-            return lines[:MAX_LRC_LINES], False
-    return [], False
-
-
-def _matched(record: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "source": str(record.get("source") or "lrclib"),
-        "id": str(record.get("id") or ""),
-        "track": str(record.get("trackName") or ""),
-        "artist": str(record.get("artistName") or ""),
-        "duration": int(_as_float(record.get("duration"))),
-    }
-
-
-def _search_items(
-    records: Iterable[Any], source: str, limit: int
-) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    # 先过滤再截断：非 dict 的脏数据不能占掉每个来源的名额
-    for record in [item for item in records or [] if isinstance(item, dict)][:limit]:
-        items.append(
-            {
-                "source": source,
-                "id": str(record.get("id") or ""),
-                "track": str(record.get("trackName") or ""),
-                "artist": str(record.get("artistName") or ""),
-                "album": str(record.get("albumName") or ""),
-                "duration": int(_as_float(record.get("duration"))),
-                "instrumental": bool(record.get("instrumental")),
-                "synced": bool(str(record.get("syncedLyrics") or "").strip()),
-            }
-        )
-    return items
-
-
-# ---------------------------------------------------------------- 服务
+def _pkg_value(name: str, default: Any) -> Any:
+    """支持测试里直接 monkeypatch ``bilimuse.lyrics.<CONST>``。"""
+    return getattr(sys.modules.get("bilimuse.lyrics"), name, default)
 
 
 class LyricsService:
@@ -1024,13 +206,11 @@ class LyricsService:
 
     def _write_prefs_unlocked(self, bvid: str, prefs: dict[str, Any]) -> None:
         try:
-            self.lyrics_dir.mkdir(parents=True, exist_ok=True)
-            target = self.prefs_path(bvid)
-            tmp = target.with_name(f".{target.name}.tmp")
-            tmp.write_text(
-                json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8"
+            config.atomic_write_text(
+                self.prefs_path(bvid),
+                json.dumps(prefs, ensure_ascii=False, indent=2),
+                mode=0o600,
             )
-            os.replace(tmp, target)
         except OSError:
             pass
 
@@ -1131,6 +311,8 @@ class LyricsService:
                     raise ValueError("还没有锁定来源")
                 if pin_id is not _UNSET:
                     if pin_id is None:
+                        if prefs["pin"]["source"] in {"lrclib", "netease", "qq"}:
+                            raise ValueError("该来源需要提供 id")
                         prefs["pin"]["id"] = None
                     else:
                         text = str(pin_id).strip()
@@ -1231,7 +413,11 @@ class LyricsService:
             return
         if source == "qq" and not config.settings.lyrics_qq:
             return
-        ttl = CACHE_TTL if result.get("status") == "ok" else MISS_TTL
+        ttl = (
+            _pkg_value("CACHE_TTL", CACHE_TTL)
+            if result.get("status") == "ok"
+            else _pkg_value("MISS_TTL", MISS_TTL)
+        )
         payload = {
             "v": CACHE_VERSION,
             "expires": time.time() + ttl,
@@ -1243,13 +429,11 @@ class LyricsService:
             },
         }
         try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            target = self.cache_path(bvid)
-            tmp = target.with_name(f".{target.name}.tmp")
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            config.atomic_write_text(
+                self.cache_path(bvid),
+                json.dumps(payload, ensure_ascii=False),
+                mode=0o600,
             )
-            os.replace(tmp, target)
         except OSError:
             pass
 
@@ -1462,13 +646,19 @@ class LyricsService:
             self._search_inflight[key] = task
 
             def _done(finished: asyncio.Task[list[dict[str, Any]]]) -> None:
+                if not finished.cancelled():
+                    finished.exception()
                 if self._search_inflight.get(key) is finished:
                     self._search_inflight.pop(key, None)
 
             task.add_done_callback(_done)
 
         records = await asyncio.shield(task)
-        ttl = SEARCH_TTL if records else SEARCH_MISS_TTL
+        ttl = (
+            _pkg_value("SEARCH_TTL", SEARCH_TTL)
+            if records
+            else _pkg_value("SEARCH_MISS_TTL", SEARCH_MISS_TTL)
+        )
         self._search_cache[key] = (self._now() + ttl, list(records or []))
         self._search_cache.move_to_end(key)
         while len(self._search_cache) > SEARCH_CACHE_MAX:
@@ -1492,7 +682,9 @@ class LyricsService:
             asyncio.create_task(self._search_cached(params, refresh=refresh))
             for params in plan
         ]
-        done, pending = await asyncio.wait(tasks, timeout=LRCLIB_BUDGET)
+        done, pending = await asyncio.wait(
+            tasks, timeout=_pkg_value("LRCLIB_BUDGET", LRCLIB_BUDGET)
+        )
         records: list[dict[str, Any]] = []
         failure: str | None = None
         for task in done:
@@ -1612,7 +804,7 @@ class LyricsService:
         pending: set[asyncio.Task[Any]] = set()
         if all_tasks:
             done, pending = await asyncio.wait(
-                all_tasks, timeout=ONLINE_SEARCH_BUDGET
+                all_tasks, timeout=_pkg_value("ONLINE_SEARCH_BUDGET", ONLINE_SEARCH_BUDGET)
             )
             for task in pending:
                 task.cancel()
@@ -1698,7 +890,9 @@ class LyricsService:
         tasks = [asyncio.create_task(fill(record)) for record in records]
         if not tasks:
             return
-        _done, pending = await asyncio.wait(tasks, timeout=LYRIC_FETCH_BUDGET)
+        _done, pending = await asyncio.wait(
+            tasks, timeout=_pkg_value("LYRIC_FETCH_BUDGET", LYRIC_FETCH_BUDGET)
+        )
         for task in pending:
             task.cancel()
         if pending:
@@ -1773,7 +967,7 @@ class LyricsService:
                             lines,
                             synced,
                             offset=prefs["offset"],
-                            available={"local": True, "bili": False, "lrclib": False},
+                            available={**_empty_available(), "local": True},
                         ),
                         prefs,
                     ),
@@ -1920,14 +1114,29 @@ class LyricsService:
         # 解析期间用户可能刚手动调过偏移：写盘前在锁内重读一次，manual 永不被覆盖
         with _PREFS_LOCK:
             fresh = self._read_prefs(bvid)
-            prefs.update(fresh)
+            prefs["offset"] = fresh["offset"]
+            prefs["offset_mode"] = fresh["offset_mode"]
+            if fresh.get("pin") is not None:
+                prefs["pin"] = fresh["pin"]
             if str(prefs.get("offset_mode") or "auto") == "manual":
                 return _apply_offset_source(result, prefs)
             prefs["offset"] = clamp_offset(auto_offset)
             prefs["offset_mode"] = "auto"
-            self._write_prefs(bvid, prefs)
+            self._write_prefs_unlocked(bvid, prefs)
         result["offset"] = prefs["offset"]
         return _apply_offset_source(result, prefs)
+
+    async def _calibrate_async(
+        self,
+        bvid: str,
+        result: dict[str, Any],
+        prefs: dict[str, Any],
+        record: dict[str, Any],
+        subtitle_lines: list[LyricLine] | None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self._calibrate, bvid, result, prefs, record, subtitle_lines
+        )
 
     async def _ladder(
         self,
@@ -1996,7 +1205,7 @@ class LyricsService:
                                 subtitle = await subtitle_task
                             except Exception:
                                 subtitle = None
-                        pinned = self._calibrate(
+                        pinned = await self._calibrate_async(
                             bvid, pinned, prefs, record, subtitle
                         )
                 if subtitle_task is not None and not subtitle_task.done():
@@ -2044,7 +1253,7 @@ class LyricsService:
                         if result is not None:
                             if result.get("synced") and bili_enabled and logged_in:
                                 subtitle = await self._calibration_lines(bvid)
-                                result = self._calibrate(
+                                result = await self._calibrate_async(
                                     bvid, result, prefs, record, subtitle
                                 )
                             return result
@@ -2166,7 +1375,7 @@ class LyricsService:
                         if downloaded is not None:
                             subtitle = downloaded[0]
                     if result.get("synced"):
-                        result = self._calibrate(
+                        result = await self._calibrate_async(
                             bvid, result, prefs, record, subtitle
                         )
                     return result
@@ -2343,7 +1552,8 @@ class LyricsService:
             (source, asyncio.create_task(coro)) for source, coro in plan
         ]
         done, pending = await asyncio.wait(
-            [task for _source, task in tasks], timeout=ONLINE_SEARCH_BUDGET
+            [task for _source, task in tasks],
+            timeout=_pkg_value("ONLINE_SEARCH_BUDGET", ONLINE_SEARCH_BUDGET),
         )
         for task in pending:
             task.cancel()
@@ -2434,7 +1644,8 @@ class LyricsService:
 
         items: list[dict[str, Any]] = []
         done, pending = await asyncio.wait(
-            [task for _source, task in tasks], timeout=SEARCH_PANEL_BUDGET
+            [task for _source, task in tasks],
+            timeout=_pkg_value("SEARCH_PANEL_BUDGET", SEARCH_PANEL_BUDGET),
         )
         for task in pending:
             task.cancel()
@@ -2518,7 +1729,6 @@ class LyricsService:
             return none_result("not_found")
 
         async with self._lock_for(bvid):
-            prefs = self._read_prefs(bvid)
             result = self._record_result(record, _empty_available())
             if result is None:
                 return none_result("not_found")
@@ -2534,11 +1744,15 @@ class LyricsService:
                 entry["artist"] = str(artist)
             if _as_float(duration) > 0:
                 entry["duration"] = int(_as_float(duration))
-            prefs["pin"] = entry
+            with _PREFS_LOCK:
+                prefs = self._read_prefs(bvid)
+                prefs["pin"] = entry
+                self._write_prefs_unlocked(bvid, prefs)
             if result.get("synced"):
                 subtitle = await self._calibration_lines(bvid)
-                result = self._calibrate(bvid, result, prefs, record, subtitle)
-            self._write_prefs(bvid, prefs)
+                result = await self._calibrate_async(bvid, result, prefs, record, subtitle)
+            with _PREFS_LOCK:
+                prefs = self._read_prefs(bvid)
             result["offset"] = prefs["offset"]
             _apply_offset_source(result, prefs)
             _with_pin(result, prefs)
@@ -2571,24 +1785,23 @@ class LyricsService:
         if not lines:
             raise ValueError("歌词内容为空")
         try:
-            self.lyrics_dir.mkdir(parents=True, exist_ok=True)
-            target = self.lrc_path(bvid)
-            tmp = target.with_name(f".{target.name}.tmp")
-            tmp.write_text(raw, encoding="utf-8")
-            os.replace(tmp, target)
+            config.atomic_write_text(self.lrc_path(bvid), raw, mode=0o600)
         except OSError as exc:
             raise LyricsError("歌词保存失败") from exc
         # 本地文件优先，旧的远程缓存不再有意义
         self._delete_cache(bvid)
         prefs = self._read_prefs(bvid)
-        return _apply_offset_source(
-            _ok_result(
-                "local",
-                "",
-                lines[:MAX_LRC_LINES],
-                synced,
-                offset=prefs["offset"],
-                available={"local": True, "bili": False, "lrclib": False},
+        return _with_pin(
+            _apply_offset_source(
+                _ok_result(
+                    "local",
+                    "",
+                    lines[:MAX_LRC_LINES],
+                    synced,
+                    offset=prefs["offset"],
+                    available={**_empty_available(), "local": True},
+                ),
+                prefs,
             ),
             prefs,
         )

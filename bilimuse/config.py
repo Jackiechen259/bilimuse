@@ -7,10 +7,41 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def atomic_write_text(
+    target: Path,
+    content: str,
+    *,
+    mode: int | None = 0o600,
+    encoding: str = "utf-8",
+) -> None:
+    """用唯一临时文件原子写入目标路径，避免并发覆盖或权限竞态。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as fh:
+            fh.write(content)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 APP_NAME = "bilimuse"
 VERSION = "0.2.6"
@@ -125,7 +156,11 @@ class Settings:
     def clamp(self) -> None:
         self.concurrency = max(1, min(self.concurrency, 64))
         self.chunk_size = max(64 * 1024, min(self.chunk_size, 8 * 1024 * 1024))
-        self.volume = max(0.0, min(float(self.volume), 1.0))
+        try:
+            vol = float(self.volume)
+        except (TypeError, ValueError):
+            vol = 0.9
+        self.volume = max(0.0, min(vol, 1.0)) if math.isfinite(vol) else 0.9
         if self.theme not in THEMES:
             self.theme = None
         if not isinstance(self.force_motion, bool):
@@ -173,12 +208,21 @@ class Settings:
             ("chunk_size", 64 * 1024, 8 * 1024 * 1024),
         ):
             value = raw.get(key)
-            if isinstance(value, (int, float)):
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+            ):
                 setattr(self, key, max(low, min(int(value), high)))
         if isinstance(raw.get("prefer_lossless"), bool):
             self.prefer_lossless = raw["prefer_lossless"]
-        if isinstance(raw.get("volume"), (int, float)):
-            self.volume = float(raw["volume"])
+        vol = raw.get("volume")
+        if (
+            isinstance(vol, (int, float))
+            and not isinstance(vol, bool)
+            and math.isfinite(vol)
+        ):
+            self.volume = float(vol)
         if isinstance(raw.get("autoplay_next"), bool):
             self.autoplay_next = raw["autoplay_next"]
         if isinstance(raw.get("lyrics_online"), bool):
@@ -203,22 +247,14 @@ class Settings:
 
     def save(self) -> bool:
         """原子写入设置文件（0600）。写入失败时仍保留本次运行时设置。"""
-        target = SETTINGS_FILE
-        tmp = target.with_name(f".{target.name}.tmp")
         try:
-            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(
+            atomic_write_text(
+                SETTINGS_FILE,
                 json.dumps(self.public(), ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+                mode=0o600,
             )
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, target)
             return True
         except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
             return False
 
 

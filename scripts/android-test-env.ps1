@@ -21,5 +21,5 @@ if (-not $bash) {
     exit 1
 }
 
-& $bash (Join-Path $PSScriptRoot "android-test-env.sh") @args
+& $bash ((Join-Path $PSScriptRoot "android-test-env.sh") -replace '\\', '/') @args
 exit $LASTEXITCODE

@@ -359,3 +359,136 @@ def test_settings_hidden_folders_persist(tmp_path, monkeypatch):
     restored = config_module.Settings()
     restored.load()
     assert restored.hidden_folders == [2, 5]
+
+
+def test_demo_audio_rejects_path_traversal(api):
+    for bad in ("..\\session.json", "C:\\Windows\\win.ini", "not-a-demo.wav"):
+        resp = api.get(f"/demo/audio/{bad}")
+        assert resp.status_code == 404
+
+
+def test_demo_track_ignores_forged_host_header(api):
+    res = api.post(
+        "/api/track",
+        json={"bvid": "DEMO0001"},
+        headers={"Host": "127.0.0.1"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["bvid"] == "DEMO0001"
+
+
+def test_security_middleware_blocks_bad_host_and_cross_site_post(api):
+    bad_host = api.get("/api/health", headers={"Host": "evil.example.com"})
+    assert bad_host.status_code == 403
+
+    bad_origin = api.post(
+        "/api/track",
+        json={"bvid": "DEMO0001"},
+        headers={"Origin": "https://evil.example.com"},
+    )
+    assert bad_origin.status_code == 403
+
+    bad_sec_fetch = api.post(
+        "/api/track",
+        json={"bvid": "DEMO0001"},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert bad_sec_fetch.status_code == 403
+
+
+def test_stream_returns_416_for_unsatisfiable_range(api):
+    track = api.post("/api/track", json={"bvid": "DEMO0001"}).json()
+    sid = track["id"]
+    size = track["size"]
+    resp = api.get(f"/api/stream/{sid}", headers={"Range": f"bytes={size + 100}-"})
+    assert resp.status_code == 416
+    assert resp.headers.get("content-range") == f"bytes */{size}"
+    bad_order = api.get(f"/api/stream/{sid}", headers={"Range": "bytes=200-100"})
+    assert bad_order.status_code == 416
+
+
+def test_bili_client_caches_wbi_and_folders():
+    import asyncio
+    import httpx
+    from bilimuse.api import BiliClient
+    from bilimuse.auth import Session
+
+    nav_calls = 0
+    folder_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal nav_calls, folder_calls
+        if request.url.path == "/x/web-interface/nav":
+            nav_calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "isLogin": True,
+                        "mid": 42,
+                        "uname": "tester",
+                        "face": "",
+                        "vipStatus": 0,
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{'a' * 32}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{'b' * 32}.png",
+                        },
+                    },
+                },
+            )
+        if request.url.path == "/x/v3/fav/folder/created/list-all":
+            folder_calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {"id": 1, "title": f"夹{folder_calls}", "media_count": 5, "fav_state": 0}
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async def exercise():
+        session = Session(cookies={"SESSDATA": "ok"}, mid=42)
+        client = BiliClient(session)
+        await client.http.aclose()
+        client.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            k1 = await client._wbi_keys()
+            k2 = await client._wbi_keys()
+            assert k1 == k2 == ("a" * 32, "b" * 32)
+            assert nav_calls == 1
+
+            f1 = await client.folders()
+            f2 = await client.folders()
+            assert f1 == f2 and folder_calls == 1
+
+            f3 = await client.folders(force=True)
+            assert f3[0]["title"] == "夹2" and folder_calls == 2
+
+            client.invalidate_caches()
+            await client.refresh_profile()
+            assert nav_calls == 2
+            await client._wbi_keys()
+            assert nav_calls == 2
+        finally:
+            await client.close()
+
+    asyncio.run(exercise())
+
+
+def test_web_es_modules_route_and_html(api):
+    html = api.get("/").text
+    assert '<script type="module" src="/app.js"></script>' in html
+
+    res = api.get("/js/state.js")
+    assert res.status_code == 200
+    assert "javascript" in res.headers.get("content-type", "")
+
+    for bad in ("bad.txt", "..%2Fapp.js", "missing.js"):
+        assert api.get(f"/js/{bad}").status_code == 404

@@ -118,8 +118,19 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                 }
             }
         } else {
-            pendingInstallPath = file.absolutePath
-            if (!ApkInstaller.openInstallPermissionSettings(context)) {
+            val permissionIntent = ApkInstaller.buildInstallPermissionIntent(context)
+            if (permissionIntent != null) {
+                pendingInstallPath = file.absolutePath
+                runCatching { installPermissionLauncher.launch(permissionIntent) }.onFailure {
+                    pendingInstallPath = null
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "当前系统不允许安装未知应用，请到系统设置中手动开启",
+                            withDismissAction = true,
+                        )
+                    }
+                }
+            } else {
                 pendingInstallPath = null
                 scope.launch {
                     snackbarHostState.showSnackbar(
@@ -191,6 +202,7 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                     ) {
                         MiniPlayer(
                             state = player,
+                            progressFlow = viewModel.playerProgress,
                             onOpen = { showPlayer = true },
                             onTogglePlay = viewModel::togglePlay,
                             onNext = viewModel::next,
@@ -262,6 +274,8 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
         ) {
             NowPlayingScreen(
                 state = player,
+                progressFlow = viewModel.playerProgress,
+                engineFlow = viewModel.playerEngine,
                 queue = queue,
                 showBtrDetails = settings.showBtrDetails,
                 shufflePool = shufflePool,

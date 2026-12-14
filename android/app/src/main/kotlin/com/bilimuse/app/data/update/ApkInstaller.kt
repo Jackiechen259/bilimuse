@@ -43,8 +43,8 @@ object ApkInstaller {
         }
     }
 
-    /** 跳到本应用的“安装未知应用”开关；部分 ROM 需要回退到应用详情页。 */
-    fun openInstallPermissionSettings(context: Context): Boolean {
+    /** 跳到本应用的“安装未知应用”开关；优先返回第一个可解析的 Intent 给 launcher。 */
+    fun buildInstallPermissionIntent(context: Context): Intent? {
         val candidates = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 add(
@@ -61,23 +61,23 @@ object ApkInstaller {
                 ),
             )
         }
-        for (intent in candidates) {
-            try {
-                launch(context, intent)
-                return true
-            } catch (e: ActivityNotFoundException) {
-                // 换下一个候选页
-            } catch (e: SecurityException) {
-                // 换下一个候选页
-            } catch (e: Exception) {
-                // 换下一个候选页
-            }
+        val pm = context.packageManager
+        return candidates.firstOrNull { it.resolveActivity(pm) != null }
+    }
+
+    /** 跳到本应用的“安装未知应用”开关；部分 ROM 需要回退到应用详情页。 */
+    fun openInstallPermissionSettings(context: Context): Boolean {
+        val intent = buildInstallPermissionIntent(context) ?: return false
+        return try {
+            launch(context, intent)
+            true
+        } catch (_: Exception) {
+            false
         }
-        return false
     }
 
     fun openUrl(context: Context, url: String): Boolean {
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+        if (!url.startsWith("https://")) return false
         return try {
             launch(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             true

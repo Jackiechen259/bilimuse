@@ -42,16 +42,29 @@ def _sample(items: list[tuple[float, str]], limit: int) -> list[tuple[float, str
     return [items[round(index * step)] for index in range(limit)]
 
 
-def _similarity(left: str, right: str) -> float:
+def _bigrams(text: str) -> frozenset[str]:
+    if len(text) < 2:
+        return frozenset((text,))
+    return frozenset(text[index: index + 2] for index in range(len(text) - 1))
+
+
+def _similarity(
+    left: str,
+    right: str,
+    left_grams: frozenset[str] | None = None,
+    right_grams: frozenset[str] | None = None,
+) -> float:
     if not left or not right:
         return 0.0
     if left == right:
         return 1.0
     if left in right or right in left:
         return 0.9
-    left_grams = {left[index: index + 2] for index in range(len(left) - 1)} or {left}
-    right_grams = {right[index: index + 2] for index in range(len(right) - 1)} or {right}
-    return len(left_grams & right_grams) / len(left_grams | right_grams)
+    lg = left_grams if left_grams is not None else _bigrams(left)
+    rg = right_grams if right_grams is not None else _bigrams(right)
+    inter = len(lg & rg)
+    union = len(lg) + len(rg) - inter
+    return (inter / union) if union else 0.0
 
 
 def estimate_offset(
@@ -84,7 +97,9 @@ def estimate_offset(
     if len(ref) < CAL_MIN_LINES or len(cand) < CAL_MIN_LINES:
         return None
 
-    count = len(ref)
+    ref_items = [(time_value, key, _bigrams(key)) for time_value, key in ref]
+    cand_grams = [_bigrams(key) for _, key in cand]
+    count = len(ref_items)
     need_matches = max(CAL_MIN_LINES, math.ceil(CAL_MIN_MATCH_RATIO * count))
     steps = int(round(CAL_RANGE / CAL_STEP))
     # 每个偏移: (归一化总分, 匹配行数, 平均相似度, 平均时间误差)
@@ -94,14 +109,14 @@ def estimate_offset(
         total = 0.0
         matched = 0
         distance_total = 0.0
-        for time_value, key in ref:
+        for time_value, key, ref_grams in ref_items:
             target = time_value + offset
             low = bisect.bisect_left(times, target - CAL_WINDOW - 1e-9)
             high = bisect.bisect_right(times, target + CAL_WINDOW + 1e-9)
             best = 0.0
             best_distance = CAL_WINDOW
             for index in range(low, high):
-                similarity = _similarity(key, cand[index][1])
+                similarity = _similarity(key, cand[index][1], ref_grams, cand_grams[index])
                 distance = abs(times[index] - target)
                 if similarity > best or (
                     abs(similarity - best) <= 1e-9 and distance < best_distance

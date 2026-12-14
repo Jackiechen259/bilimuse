@@ -44,6 +44,20 @@ const LOGIN_UA: &str = concat!(
 const REQUEST_POLL: Duration = Duration::from_millis(800);
 const COOKIE_POLL: Duration = Duration::from_millis(700);
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const MAX_HTTP_RESPONSE_BYTES: u64 = 1024 * 1024;
+const ALLOWED_COOKIE_NAMES: &[&str] = &[
+    "SESSDATA",
+    "bili_jct",
+    "DedeUserID",
+    "DedeUserID__ckMd5",
+    "sid",
+    "buvid3",
+    "buvid4",
+    "b_nut",
+    "bili_ticket",
+    "bili_ticket_expires",
+    "rpdid",
+];
 
 /// 官方页默认落在短信表单；选「账号密码」时帮用户点一下切换按钮。
 /// 选择器失效也没关系，用户仍可手动点击。
@@ -86,13 +100,16 @@ fn set_active(value: Option<String>) {
 }
 
 /// 边车就绪后启动登录桥。只在桌面版调用一次。
-pub fn run(app: AppHandle, port: u16) {
-    thread::spawn(move || bridge_loop(app, port));
+pub fn run(app: AppHandle, port: u16, token: String) {
+    thread::spawn(move || bridge_loop(app, port, token));
 }
 
-fn bridge_loop(app: AppHandle, port: u16) {
+fn bridge_loop(app: AppHandle, port: u16, token: String) {
     let mut last_error: Option<Instant> = None;
     loop {
+        if crate::is_shutting_down() {
+            return;
+        }
         // 已经有一个登录窗口时不要领新请求
         if is_active() {
             thread::sleep(Duration::from_millis(300));
@@ -101,6 +118,7 @@ fn bridge_loop(app: AppHandle, port: u16) {
 
         match http_request(
             port,
+            &token,
             "GET",
             "/api/desktop/login/pending",
             None,
@@ -108,7 +126,7 @@ fn bridge_loop(app: AppHandle, port: u16) {
         ) {
             Ok((200, body)) => {
                 if let Some((request_id, mode)) = parse_pending(&body) {
-                    open_login_window(app.clone(), port, request_id, mode);
+                    open_login_window(app.clone(), port, token.clone(), request_id, mode);
                 }
             }
             Ok(_) => {}
@@ -127,19 +145,28 @@ fn bridge_loop(app: AppHandle, port: u16) {
     }
 }
 
-fn open_login_window(app: AppHandle, port: u16, request_id: String, mode: String) {
+fn cancel_request_async(port: u16, token: &str, request_id: &str, message: &str) {
+    let token = token.to_string();
+    let request_id = request_id.to_string();
+    let message = message.to_string();
+    thread::spawn(move || cancel_request(port, &token, &request_id, &message));
+}
+
+fn open_login_window(app: AppHandle, port: u16, token: String, request_id: String, mode: String) {
     set_active(Some(request_id.clone()));
 
     let app_in_main = app.clone();
     let request_in_main = request_id.clone();
     let request_for_error = request_id.clone();
+    let token_in_main = token.clone();
+    let token_for_error = token.clone();
     let mode_in_main = mode.clone();
 
     let scheduled = app.run_on_main_thread(move || {
         if let Some(existing) = app_in_main.get_webview_window(LOGIN_LABEL) {
             // 理论上 active 槽位能防住；这里只是兜底，避免两个窗口抢 cookie
             let _ = existing.set_focus();
-            cancel_request(port, &request_in_main, "登录窗口已经打开");
+            cancel_request_async(port, &token_in_main, &request_in_main, "登录窗口已经打开");
             set_active(None);
             return;
         }
@@ -148,7 +175,7 @@ fn open_login_window(app: AppHandle, port: u16, request_id: String, mode: String
             Ok(url) => url,
             Err(err) => {
                 crate::append_log(&format!("登录页地址无效：{err}"));
-                cancel_request(port, &request_in_main, "登录页地址无效");
+                cancel_request_async(port, &token_in_main, &request_in_main, "登录页地址无效");
                 set_active(None);
                 return;
             }
@@ -165,12 +192,9 @@ fn open_login_window(app: AppHandle, port: u16, request_id: String, mode: String
                 // 独立且不落地 cookie：不和主窗口共享登录态，也不会记住上一个账号
                 .incognito(true)
                 .user_agent(LOGIN_UA)
+                .on_navigation(|target| is_allowed_login_nav(target))
                 .on_page_load(move |window, payload| {
-                    let on_passport = payload
-                        .url()
-                        .host_str()
-                        .map(|host| host.ends_with("passport.bilibili.com"))
-                        .unwrap_or(false);
+                    let on_passport = is_passport_https(payload.url());
                     if payload.event() == PageLoadEvent::Finished
                         && mode_in_main == "password"
                         && on_passport
@@ -185,11 +209,16 @@ fn open_login_window(app: AppHandle, port: u16, request_id: String, mode: String
                     "已打开 B 站官方登录窗口（request={request_in_main}，mode={mode}）"
                 ));
                 let _ = window.set_focus();
-                spawn_monitor(app_in_main.clone(), port, request_in_main);
+                spawn_monitor(app_in_main.clone(), port, token_in_main, request_in_main);
             }
             Err(err) => {
                 crate::append_log(&format!("打开登录窗口失败：{err}"));
-                cancel_request(port, &request_in_main, &format!("打开登录窗口失败：{err}"));
+                cancel_request_async(
+                    port,
+                    &token_in_main,
+                    &request_in_main,
+                    &format!("打开登录窗口失败：{err}"),
+                );
                 set_active(None);
             }
         }
@@ -197,7 +226,7 @@ fn open_login_window(app: AppHandle, port: u16, request_id: String, mode: String
 
     if let Err(err) = scheduled {
         crate::append_log(&format!("调度登录窗口失败：{err}"));
-        cancel_request(port, &request_for_error, "调度登录窗口失败");
+        cancel_request_async(port, &token_for_error, &request_for_error, "调度登录窗口失败");
         set_active(None);
     }
 }
@@ -213,23 +242,27 @@ fn close_login_window(app: &AppHandle, window: &WebviewWindow) {
     }
 }
 
-fn spawn_monitor(app: AppHandle, port: u16, request_id: String) {
+fn spawn_monitor(app: AppHandle, port: u16, token: String, request_id: String) {
     thread::spawn(move || {
         let deadline = Instant::now() + WINDOW_TIMEOUT;
         let mut logged_cookies = false;
 
         loop {
+            if crate::is_shutting_down() {
+                set_active(None);
+                return;
+            }
             thread::sleep(COOKIE_POLL);
 
             let Some(window) = app.get_webview_window(LOGIN_LABEL) else {
-                cancel_request(port, &request_id, "已关闭登录窗口");
+                cancel_request(port, &token, &request_id, "已关闭登录窗口");
                 crate::append_log("登录窗口被关闭，取消本次登录");
                 set_active(None);
                 return;
             };
 
             // 前端取消 / 请求超时 / 边车已经给出结果：关窗收尾
-            match fetch_status(port, &request_id) {
+            match fetch_status(port, &token, &request_id) {
                 Some(status)
                     if matches!(
                         status.as_str(),
@@ -244,7 +277,7 @@ fn spawn_monitor(app: AppHandle, port: u16, request_id: String) {
             }
 
             if Instant::now() > deadline {
-                cancel_request(port, &request_id, "登录窗口超时");
+                cancel_request(port, &token, &request_id, "登录窗口超时");
                 crate::append_log("登录窗口超时，已自动关闭");
                 close_login_window(&app, &window);
                 set_active(None);
@@ -261,7 +294,7 @@ fn spawn_monitor(app: AppHandle, port: u16, request_id: String) {
                     if !cookies.contains_key("SESSDATA") {
                         continue;
                     }
-                    match post_cookies(port, &request_id, &cookies) {
+                    match post_cookies(port, &token, &request_id, &cookies) {
                         Ok((200, body)) => {
                             let status = serde_json::from_str::<Value>(&body)
                                 .ok()
@@ -306,7 +339,7 @@ fn spawn_monitor(app: AppHandle, port: u16, request_id: String) {
 fn read_bili_cookies(window: &WebviewWindow) -> Result<BTreeMap<String, String>, String> {
     // 用 cookies() 而不是 cookies_for_url()：macOS 上后者只保留 domain 完全相等的
     // cookie，会把 .bilibili.com 的 SESSDATA 过滤掉。登录窗口是 incognito 的，
-    // 里面本来就只有 B 站/极验的 cookie，读全量再按域名筛选更稳。
+    // 里面本来就只有 B 站/极验的 cookie，读全量再按域名与白名单筛选更稳。
     let cookies = window
         .cookies()
         .map_err(|err| format!("读取 webview cookie 失败：{err}"))?;
@@ -314,12 +347,15 @@ fn read_bili_cookies(window: &WebviewWindow) -> Result<BTreeMap<String, String>,
     let mut out = BTreeMap::new();
     for cookie in cookies {
         let domain = cookie.domain().unwrap_or("");
-        if !domain.is_empty() && !is_bili_domain(domain) {
+        if domain.is_empty() || !is_bili_domain(domain) {
             continue;
         }
         let name = cookie.name();
         let value = cookie.value();
-        if name.is_empty() || value.is_empty() || name.len() > 64 || value.len() > 8192 {
+        if !ALLOWED_COOKIE_NAMES.contains(&name)
+            || value.is_empty()
+            || value.len() > 8192
+        {
             continue;
         }
         out.insert(name.to_string(), value.to_string());
@@ -332,15 +368,56 @@ fn is_bili_domain(domain: &str) -> bool {
     domain == "bilibili.com" || domain.ends_with(".bilibili.com")
 }
 
+fn is_passport_https(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "passport.bilibili.com" || host.ends_with(".passport.bilibili.com")
+}
+
+fn is_allowed_login_nav(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    const ALLOWED_SUFFIXES: &[&str] = &[
+        "bilibili.com",
+        "hdslb.com",
+        "geetest.com",
+        "gtimg.com",
+        "biligame.com",
+    ];
+    ALLOWED_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
 fn login_url() -> String {
-    // 留一个环境变量出口：官方页面改版时不用重新发版就能换入口
-    std::env::var("BILIMUSE_LOGIN_URL").unwrap_or_else(|_| LOGIN_URL.to_string())
+    // 留一个环境变量出口：官方页面改版时不用重新发版就能换入口（仅允许 https B 站域）
+    if let Ok(raw) = std::env::var("BILIMUSE_LOGIN_URL") {
+        if let Ok(parsed) = raw.parse::<Url>() {
+            if parsed.scheme() == "https"
+                && parsed.host_str().map(is_bili_domain).unwrap_or(false)
+            {
+                return parsed.to_string();
+            }
+        }
+    }
+    LOGIN_URL.to_string()
 }
 
 // ---------------------------------------------------------------- 本地 HTTP
 
 fn http_request(
     port: u16,
+    token: &str,
     method: &str,
     path: &str,
     body: Option<&str>,
@@ -353,11 +430,17 @@ fn http_request(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let body = body.unwrap_or("");
+    let token_header = if token.is_empty() {
+        String::new()
+    } else {
+        format!("X-BiliMuse-Token: {token}\r\n")
+    };
     let request = format!(
         "{method} {path} HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Connection: close\r\n\
          Accept: application/json\r\n\
+         {token_header}\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          \r\n\
@@ -373,6 +456,7 @@ fn http_request(
 
     let mut raw = Vec::new();
     stream
+        .take(MAX_HTTP_RESPONSE_BYTES)
         .read_to_end(&mut raw)
         .map_err(|err| format!("读取本地响应失败：{err}"))?;
     parse_http_response(&raw)
@@ -410,6 +494,9 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
     if chunked {
         body = decode_chunked(&body)?;
     } else if let Some(length) = content_length {
+        if body.len() < length {
+            return Err("本地响应被截断".to_string());
+        }
         if body.len() > length {
             body.truncate(length);
         }
@@ -450,18 +537,25 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn parse_pending(body: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(body).ok()?;
-    let request_id = value.get("request_id")?.as_str()?.to_string();
+    let request_id = value.get("request_id")?.as_str()?;
+    if request_id.is_empty()
+        || request_id.len() > 64
+        || !request_id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
     let mode = value
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("sms")
         .to_string();
-    Some((request_id, mode))
+    Some((request_id.to_string(), mode))
 }
 
-fn fetch_status(port: u16, request_id: &str) -> Option<String> {
+fn fetch_status(port: u16, token: &str, request_id: &str) -> Option<String> {
     let path = format!("/api/desktop/login/status?request_id={request_id}");
-    let (code, body) = http_request(port, "GET", &path, None, Duration::from_secs(4)).ok()?;
+    let (code, body) =
+        http_request(port, token, "GET", &path, None, Duration::from_secs(4)).ok()?;
     if code != 200 {
         return None;
     }
@@ -474,6 +568,7 @@ fn fetch_status(port: u16, request_id: &str) -> Option<String> {
 
 fn post_cookies(
     port: u16,
+    token: &str,
     request_id: &str,
     cookies: &BTreeMap<String, String>,
 ) -> Result<(u16, String), String> {
@@ -484,6 +579,7 @@ fn post_cookies(
     .to_string();
     http_request(
         port,
+        token,
         "POST",
         "/api/desktop/login/cookies",
         Some(&payload),
@@ -491,7 +587,7 @@ fn post_cookies(
     )
 }
 
-fn cancel_request(port: u16, request_id: &str, message: &str) {
+fn cancel_request(port: u16, token: &str, request_id: &str, message: &str) {
     let payload = json!({
         "request_id": request_id,
         "message": message,
@@ -499,6 +595,7 @@ fn cancel_request(port: u16, request_id: &str, message: &str) {
     .to_string();
     if let Err(err) = http_request(
         port,
+        token,
         "POST",
         "/api/desktop/login/cancel",
         Some(&payload),
@@ -510,8 +607,12 @@ fn cancel_request(port: u16, request_id: &str, message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_chunked, find_bytes, is_bili_domain, parse_http_response};
+    use super::{
+        decode_chunked, find_bytes, is_allowed_login_nav, is_bili_domain, is_passport_https,
+        parse_http_response, parse_pending,
+    };
     use std::collections::BTreeMap;
+    use tauri::Url;
 
     #[test]
     fn parses_content_length_response() {
@@ -567,5 +668,28 @@ mod tests {
     fn find_bytes_works() {
         assert_eq!(find_bytes(b"abc\r\n\r\n", b"\r\n\r\n"), Some(3));
         assert_eq!(find_bytes(b"abc", b"\r\n"), None);
+    }
+
+    #[test]
+    fn rejects_invalid_request_id_and_truncated_response() {
+        assert_eq!(parse_pending(r#"{"request_id":"deadbeef1234","mode":"password"}"#), Some(("deadbeef1234".into(), "password".into())));
+        assert_eq!(parse_pending(r#"{"request_id":"bad id\r\n","mode":"password"}"#), None);
+        assert_eq!(parse_pending(r#"{"request_id":"../admin","mode":"sms"}"#), None);
+
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort";
+        assert!(parse_http_response(truncated).is_err());
+    }
+
+    #[test]
+    fn validates_login_navigation_and_passport_hosts() {
+        assert!(is_allowed_login_nav(&Url::parse("https://passport.bilibili.com/h5-app/passport/login").unwrap()));
+        assert!(is_allowed_login_nav(&Url::parse("https://api.geetest.com/get.php").unwrap()));
+        assert!(!is_allowed_login_nav(&Url::parse("http://passport.bilibili.com/login").unwrap()));
+        assert!(!is_allowed_login_nav(&Url::parse("https://evil.example.com/").unwrap()));
+        assert!(!is_allowed_login_nav(&Url::parse("http://127.0.0.1:8756/").unwrap()));
+
+        assert!(is_passport_https(&Url::parse("https://passport.bilibili.com/login").unwrap()));
+        assert!(!is_passport_https(&Url::parse("https://evilpassport.bilibili.com/login").unwrap()));
+        assert!(!is_passport_https(&Url::parse("http://passport.bilibili.com/login").unwrap()));
     }
 }

@@ -12,11 +12,16 @@ if [ ! -d .venv ]; then
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
-if [ ! -f .venv/.deps_ok ]; then
-  echo "[bilimuse] 安装依赖"
+REQ_HASH="$(python -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())")"
+INSTALLED_HASH=""
+if [ -f .venv/.deps_sha256 ]; then
+  INSTALLED_HASH="$(cat .venv/.deps_sha256)"
+fi
+if [ "$REQ_HASH" != "$INSTALLED_HASH" ]; then
+  echo "[bilimuse] 安装或更新依赖"
   pip install -q --upgrade pip
   pip install -q -r requirements.txt
-  touch .venv/.deps_ok
+  printf '%s\n' "$REQ_HASH" > .venv/.deps_sha256
 fi
 
 exec python -m bilimuse "$@"

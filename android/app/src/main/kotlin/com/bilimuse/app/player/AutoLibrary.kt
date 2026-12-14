@@ -107,10 +107,30 @@ internal class AutoLibraryDataSource(
     private val folderItemsMutex = Mutex()
     private val folderItemsLock = Any()
     private val folderItemsCache = HashMap<Long, FolderItemsState>()
+    @Volatile
+    private var cachedAccountKey: String = ""
 
-    fun rootItem(): MediaItem = AutoLibrary.rootItem(bili.loggedIn)
+    private fun syncAccountCache() {
+        val session = bili.session
+        val accountKey = if (bili.loggedIn) "${session.mid}:${session.cookies["SESSDATA"].orEmpty()}" else ""
+        if (accountKey != cachedAccountKey) {
+            cachedAccountKey = accountKey
+            synchronized(itemLock) { itemCache.clear() }
+            synchronized(folderLock) {
+                cachedFolders = null
+                foldersFetchedAt = 0L
+            }
+            synchronized(folderItemsLock) { folderItemsCache.clear() }
+        }
+    }
+
+    fun rootItem(): MediaItem {
+        syncAccountCache()
+        return AutoLibrary.rootItem(bili.loggedIn)
+    }
 
     suspend fun getItem(mediaId: String): MediaItem? {
+        syncAccountCache()
         if (mediaId == AutoLibrary.ROOT_ID) return rootItem()
         val folderId = AutoLibrary.folderId(mediaId)
         if (folderId != null && folderId in hiddenFolderIds()) return null
@@ -122,6 +142,7 @@ internal class AutoLibraryDataSource(
     }
 
     suspend fun getChildren(parentId: String, page: Int, pageSize: Int): List<MediaItem> {
+        syncAccountCache()
         if (parentId == AutoLibrary.ROOT_ID) {
             if (!bili.loggedIn) return emptyList()
             return visibleFolders().map { folder -> cache(AutoLibrary.folderItem(folder)) }

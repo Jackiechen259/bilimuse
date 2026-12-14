@@ -230,7 +230,7 @@
       <div class="shuffle-hint hidden" id="shuffle-hint"></div>
       <div class="seek-row">
         <span class="time" id="t-cur">0:00</span>
-        <div class="seek" id="seek">
+        <div class="seek" id="seek" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="seek-buf" id="seek-buf"></div>
           <div class="seek-fill" id="seek-fill"></div>
           <div class="seek-knob" id="seek-knob"></div>
@@ -1093,13 +1093,13 @@
           </section>
         </div>
 
-        <div class="settings-toast" id="settings-toast">设置已保存</div>
+        <div class="settings-toast" id="settings-toast" role="status" aria-live="polite">设置已保存</div>
       </section>
     </div>
   </div>
 
   <div class="modal hidden" id="login-modal">
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
       <button class="close" id="close-modal" aria-label="关闭登录">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
       </button>
@@ -1107,10 +1107,10 @@
       <h3 id="login-title">扫码登录</h3>
       <p class="muted" id="login-sub">用 B 站手机客户端扫码，登录态只保存在本机 <code>~/.config/bilimuse/</code></p>
 
-      <div class="login-tabs hidden" id="login-tabs">
-        <button class="login-tab active" data-mode="qr">扫码</button>
-        <button class="login-tab" data-mode="password">账号密码</button>
-        <button class="login-tab" data-mode="sms">短信验证码</button>
+      <div class="login-tabs hidden" id="login-tabs" role="tablist" aria-label="登录方式">
+        <button class="login-tab active" data-mode="qr" role="tab" aria-selected="true">扫码</button>
+        <button class="login-tab" data-mode="password" role="tab" aria-selected="false">账号密码</button>
+        <button class="login-tab" data-mode="sms" role="tab" aria-selected="false">短信验证码</button>
       </div>
 
       <div id="login-qr-panel">
@@ -1142,6 +1142,6 @@
   </div>
 
   <audio id="audio" preload="auto"></audio>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

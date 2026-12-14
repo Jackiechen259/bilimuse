@@ -212,3 +212,30 @@ async def test_cookie_login_requires_sessdata():
     with pytest.raises(BiliError):
         await client.login_from_cookies({"bili_jct": "no-session"})
     await client.close()
+
+
+def test_desktop_token_enforced_when_configured(desktop_client, monkeypatch):
+    monkeypatch.setattr(server.state, "desktop_token", "secret-token-123")
+    req_id = desktop_client.post(
+        "/api/desktop/login/request", json={"mode": "password"}
+    ).json()["request_id"]
+    assert desktop_client.get("/api/desktop/login/pending").status_code == 403
+    assert (
+        desktop_client.get(
+            "/api/desktop/login/pending",
+            headers={"X-BiliMuse-Token": "wrong"},
+        ).status_code
+        == 403
+    )
+    ok_claim = desktop_client.get(
+        "/api/desktop/login/pending",
+        headers={"X-BiliMuse-Token": "secret-token-123"},
+    )
+    assert ok_claim.status_code == 200
+    assert (
+        desktop_client.post(
+            "/api/desktop/login/cookies",
+            json={"request_id": req_id, "cookies": {"SESSDATA": "fresh"}},
+        ).status_code
+        == 403
+    )

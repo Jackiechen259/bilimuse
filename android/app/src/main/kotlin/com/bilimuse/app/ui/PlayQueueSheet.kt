@@ -254,7 +254,7 @@ private fun QueueList(
             items = state.items,
             // 用曲目本身的 bvid 作 key：随机顺序重排时 Modifier.animateItem 才会把
             // 同一首歌从旧位置平滑移到新位置，而不是整列闪一下。
-            key = { _, item -> item.bvid },
+            key = { index, item -> "${item.bvid}_$index" },
         ) { index, item ->
             QueueRow(
                 item = item,

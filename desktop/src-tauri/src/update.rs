@@ -132,6 +132,7 @@ fn check_once(app: &AppHandle, skipped_version: &mut Option<String>) {
                 .blocking_show();
             if restart {
                 crate::append_log("用户确认重启以完成更新");
+                crate::shutdown_sidecar();
                 app.restart();
             } else {
                 // 已经安装完成，只是尚未重启；本次进程内不要再触发一次下载。
@@ -185,6 +186,8 @@ fn install(app: &AppHandle, update: &Update) -> Result<(), String> {
                 app,
                 &format!("{WINDOW_TITLE} · 正在校验并安装更新 v{version}…"),
             );
+            #[cfg(windows)]
+            crate::shutdown_sidecar();
         },
     ))
     .map_err(|err| err.to_string())

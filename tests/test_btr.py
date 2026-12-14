@@ -171,3 +171,18 @@ async def test_eager_off_still_waits_for_all_nodes(cdn, monkeypatch):
             assert elapsed > 0.2, elapsed
     finally:
         slow_server.should_exit = True
+
+
+@pytest.mark.asyncio
+async def test_iter_range_snapshots_chunk_size(cdn):
+    async with httpx.AsyncClient() as client:
+        stream = await build_stream(
+            client, f"{cdn}/media/song.m4a", (), concurrency=2, chunk_size=256 * 1024, use_mirrors=False
+        )
+        assert isinstance(stream, BTRStream)
+        out = bytearray()
+        async for piece in stream.iter_range(0, 600_000):
+            out += piece
+            stream.chunk_size = 64 * 1024
+        await stream.close()
+    assert bytes(out) == PAYLOAD[:600_000]

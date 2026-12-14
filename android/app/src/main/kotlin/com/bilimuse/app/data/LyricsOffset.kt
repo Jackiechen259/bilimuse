@@ -56,6 +56,8 @@ object LyricsOffset {
         if (sampledRef.size < CAL_MIN_LINES || sampledCand.size < CAL_MIN_LINES) return null
 
         val count = sampledRef.size
+        val refGrams = sampledRef.map { bigrams(it.second) }
+        val candGrams = sampledCand.map { bigrams(it.second) }
         val needMatches = maxOf(CAL_MIN_LINES, ceil(CAL_MIN_MATCH_RATIO * count).toInt())
         val steps = (CAL_RANGE / CAL_STEP).roundToInt()
         val scores = LinkedHashMap<Int, Score>()
@@ -64,7 +66,9 @@ object LyricsOffset {
             var total = 0.0
             var matched = 0
             var distanceTotal = 0.0
-            for ((timeValue, key) in sampledRef) {
+            for (refIndex in sampledRef.indices) {
+                val (timeValue, key) = sampledRef[refIndex]
+                val refGram = refGrams[refIndex]
                 val target = timeValue + offset
                 val low = lowerBound(times, target - CAL_WINDOW - 1e-9)
                 val high = upperBound(times, target + CAL_WINDOW + 1e-9)
@@ -72,7 +76,12 @@ object LyricsOffset {
                 var bestDistance = CAL_WINDOW
                 var index = low
                 while (index < high) {
-                    val similarity = similarity(key, sampledCand[index].second)
+                    val similarity = similarity(
+                        key,
+                        sampledCand[index].second,
+                        refGram,
+                        candGrams[index],
+                    )
                     val distance = abs(times[index] - target)
                     if (similarity > best ||
                         (abs(similarity - best) <= 1e-9 && distance < bestDistance)
@@ -156,15 +165,19 @@ object LyricsOffset {
         return (0 until limit).map { lines[(it * step).roundToInt()] }
     }
 
-    private fun similarity(left: String, right: String): Double {
+    private fun similarity(
+        left: String,
+        right: String,
+        leftGrams: Set<String> = bigrams(left),
+        rightGrams: Set<String> = bigrams(right),
+    ): Double {
         if (left.isEmpty() || right.isEmpty()) return 0.0
         if (left == right) return 1.0
         if (left.contains(right) || right.contains(left)) return 0.9
-        val leftGrams = bigrams(left)
-        val rightGrams = bigrams(right)
-        val union = (leftGrams + rightGrams).size
+        val inter = leftGrams.count { it in rightGrams }
+        val union = leftGrams.size + rightGrams.size - inter
         if (union == 0) return 0.0
-        return leftGrams.count { it in rightGrams }.toDouble() / union
+        return inter.toDouble() / union
     }
 
     private fun bigrams(text: String): Set<String> {

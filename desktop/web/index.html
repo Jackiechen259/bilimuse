@@ -365,7 +365,11 @@
         document.getElementById('win-close').addEventListener('click', function () {
           win.close().catch(function () {});
         });
-        win.onResized(syncMaximized).catch(function () {});
+        win.onResized(syncMaximized).then(function (unlisten) {
+          if (typeof unlisten === 'function') {
+            window.addEventListener('pagehide', unlisten, { once: true });
+          }
+        }).catch(function () {});
         syncMaximized();
       })();
     </script>

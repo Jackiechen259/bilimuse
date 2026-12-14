@@ -2,8 +2,10 @@ package com.bilimuse.app.player
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import com.bilimuse.app.btr.ChunkReader
 import com.bilimuse.app.data.StreamRegistry
@@ -17,8 +19,9 @@ import java.io.IOException
  */
 class BtrDataSource(
     private val registry: StreamRegistry,
-) : BaseDataSource(false) {
+) : BaseDataSource(true) {
 
+    @Volatile
     private var reader: ChunkReader? = null
     private var uri: Uri? = null
     private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
@@ -27,7 +30,7 @@ class BtrDataSource(
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         if (dataSpec.position < 0) {
-            throw IOException("无效的播放位置")
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
         val bvid = dataSpec.uri.lastPathSegment
             ?: throw IOException("无效的音轨地址")
@@ -36,18 +39,27 @@ class BtrDataSource(
         registry.resolveBlocking(bvid)
         val stream = registry.streamFor(bvid)
             ?: throw IOException("音频已过期，请重新点击播放")
-        val endExclusive = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
-            null
-        } else {
-            dataSpec.position + dataSpec.length
+        val total = stream.totalSize
+        if (total != null && dataSpec.position > total) {
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
-        reader = stream.openReader(dataSpec.position, endExclusive)
+        val available = total?.let { (it - dataSpec.position).coerceAtLeast(0L) }
+        bytesRemaining = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() && available != null ->
+                minOf(dataSpec.length, available)
+            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
+            available != null -> available
+            else -> C.LENGTH_UNSET.toLong()
+        }
         uri = dataSpec.uri
         opened = true
-        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-            dataSpec.length
-        } else {
-            stream.totalSize?.minus(dataSpec.position) ?: C.LENGTH_UNSET.toLong()
+        if (bytesRemaining != 0L) {
+            val endExclusive = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+                null
+            } else {
+                dataSpec.position + bytesRemaining
+            }
+            reader = stream.openReader(dataSpec.position, endExclusive)
         }
         transferStarted(dataSpec)
         return bytesRemaining

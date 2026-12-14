@@ -59,8 +59,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.bilimuse.app.MainViewModel
 import com.bilimuse.app.data.WebCookieStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val LOGIN_URL =
@@ -104,7 +106,7 @@ fun WebLoginScreen(
         if (!pageReady || attempted) return@LaunchedEffect
         while (isActive) {
             delay(1_000)
-            val cookies = WebCookieStore.read()
+            val cookies = withContext(Dispatchers.IO) { WebCookieStore.read() }
             if (!WebCookieStore.hasLoginCookies(cookies)) continue
             attempted = true
             saving = true
@@ -112,6 +114,7 @@ fun WebLoginScreen(
             val result = viewModel.completeWebLogin(cookies)
             saving = false
             if (result.isSuccess) {
+                WebCookieStore.clear {}
                 onLoggedIn()
                 return@LaunchedEffect
             }
@@ -122,9 +125,10 @@ fun WebLoginScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewHolder[0]?.let {
-                it.stopLoading()
-                it.destroy()
+            webViewHolder[0]?.let { webView ->
+                webView.stopLoading()
+                (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+                webView.destroy()
             }
             webViewHolder[0] = null
         }
@@ -338,10 +342,12 @@ private fun createLoginWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             onLoadingChanged(false)
-            CookieManager.getInstance().flush()
             // 官方页默认落在短信表单；密码入口按钮是纯前端切换，这里帮用户点一下。
             // 选择器失效也不影响手动点击“账号密码登录”。
-            if (initialPassword && !switchedToPassword) {
+            val parsed = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val onPassport = parsed?.scheme == "https" &&
+                (parsed.host?.equals("passport.bilibili.com", ignoreCase = true) == true)
+            if (initialPassword && !switchedToPassword && onPassport) {
                 switchedToPassword = true
                 fun trySwitchToPassword(remaining: Int) {
                     val webView = view ?: return
@@ -368,7 +374,7 @@ private fun createLoginWebView(
             view: WebView?,
             request: WebResourceRequest?,
         ): Boolean {
-            val target = request?.url ?: return false
+            val target = request?.url ?: return true
             if (target.scheme == "https" && isTrustedBiliHost(target.host)) return false
             onError("已拦截非 B 站页面：${target.host ?: target.scheme ?: "未知地址"}")
             return true

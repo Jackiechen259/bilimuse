@@ -76,7 +76,9 @@ def valid_source_id(source: str, value: Any) -> bool:
         return bool(NETEASE_ID_RE.match(text))
     if source == "qq":
         return bool(QQ_MID_RE.match(text))
-    return True
+    if source in {"local", "demo"}:
+        return True
+    return False
 
 
 def search_keywords(

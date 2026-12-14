@@ -15,8 +15,9 @@ val updateRepo = providers.gradleProperty("bilimuseUpdateRepo")
     .getOrElse("Jackiechen259/bilimuse")
 
 // 正式发布签名通过环境变量注入（CI 从 Secrets 解码出临时 keystore）。
-// 未配置时回退到仓库内的公开调试密钥，保证 sideload 和自动更新链路开箱可用；
-// 但公开密钥意味着任何人都能伪造同包名 APK，正式分发请配置这四个环境变量。
+// 默认 fail-closed：未配置正式签名时禁止隐式回退到公开调试密钥；
+// 仅在显式传入 -PbilimuseAllowDebugReleaseSigning=true 或设置
+// BILIMUSE_ALLOW_DEBUG_RELEASE_SIGNING=true 时允许用调试密钥签出 release 包。
 val releaseKeystore = System.getenv("BILIMUSE_ANDROID_KEYSTORE")
 val releaseStorePassword = System.getenv("BILIMUSE_ANDROID_STORE_PASSWORD")
 val releaseKeyAlias = System.getenv("BILIMUSE_ANDROID_KEY_ALIAS")
@@ -27,6 +28,10 @@ val hasReleaseSigning = listOf(
     releaseKeyAlias,
     releaseKeyPassword,
 ).all { !it.isNullOrBlank() }
+val allowDebugReleaseSigning = (
+    providers.gradleProperty("bilimuseAllowDebugReleaseSigning").orNull
+        ?: System.getenv("BILIMUSE_ALLOW_DEBUG_RELEASE_SIGNING")
+    ).equals("true", ignoreCase = true)
 
 android {
     namespace = "com.bilimuse.app"
@@ -67,9 +72,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // 有正式签名就用正式签名；否则回退到仓库内的调试密钥，产物依然可直接安装。
+            // 有正式签名就用正式签名；只有显式允许时才回退到调试签名。
             signingConfig = signingConfigs.findByName("release")
-                ?: signingConfigs.getByName("debug")
+                ?: if (allowDebugReleaseSigning) signingConfigs.getByName("debug") else null
         }
         debug {
             // 直接用项目内自带的调试签名，方便没有 ~/.android/debug.keystore 的环境打包
@@ -146,4 +151,17 @@ dependencies {
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleasePackage = allTasks.any { task ->
+        task.name == "assembleRelease" || task.name == "bundleRelease"
+    }
+    if (wantsReleasePackage && !hasReleaseSigning && !allowDebugReleaseSigning) {
+        throw GradleException(
+            "未配置 Android 发布签名（BILIMUSE_ANDROID_KEYSTORE / STORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），" +
+                "拒绝生成无正式签名的 Release 安装包。如确需临时用调试密钥打包，请显式传入 " +
+                "-PbilimuseAllowDebugReleaseSigning=true。"
+        )
+    }
 }

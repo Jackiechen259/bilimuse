@@ -18,9 +18,9 @@ object WebCookieStore {
         "https://account.bilibili.com",
     )
 
-    fun read(): Map<String, String> {
+    fun read(flush: Boolean = false): Map<String, String> {
         val manager = CookieManager.getInstance()
-        manager.flush()
+        if (flush) manager.flush()
         val merged = LinkedHashMap<String, String>()
         for (url in urls) {
             merged.putAll(parseCookieHeader(manager.getCookie(url)))

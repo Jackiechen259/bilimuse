@@ -1067,7 +1067,9 @@ html.is-windows .topbar .window-controls {
   left: 0;
   top: 5px;
   height: 2px;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: 0;
   background: var(--line-strong);
 }
@@ -1076,7 +1078,9 @@ html.is-windows .topbar .window-controls {
   left: 0;
   top: 5px;
   height: 2px;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: 0;
   background: var(--accent-strong);
 }
@@ -2279,7 +2283,9 @@ html.is-windows .np-header { padding-right: 6px; }
   left: 0;
   top: 8px;
   height: 2px;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: 0;
   background: var(--line-strong);
 }
@@ -2288,17 +2294,21 @@ html.is-windows .np-header { padding-right: 6px; }
   left: 0;
   top: 13px;
   height: 1px;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: 0;
   background: var(--line-strong);
-  transition: width 0.4s linear;
+  transition: transform 0.4s linear;
 }
 .np-seek-fill {
   position: absolute;
   left: 0;
   top: 8px;
   height: 2px;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: 0;
   background: var(--accent-strong);
 }
@@ -2820,10 +2830,12 @@ html.is-windows .np-header { padding-right: 6px; }
 .np-meter-track i {
   display: block;
   height: 100%;
-  width: 0;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   border-radius: inherit;
   background: var(--accent);
-  transition: width 0.5s ease;
+  transition: transform 0.5s ease;
 }
 
 .np-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
@@ -3170,7 +3182,7 @@ html.is-windows .np-header { padding-right: 6px; }
   text-align: center;
   color: var(--muted);
   cursor: pointer;
-  transition: color 0.14s ease, font-size 0.16s var(--ease-out);
+  transition: color 0.14s ease;
 }
 .np-lyrics-line.is-blank { min-height: 12px; }
 .np-lyrics-line.is-active {
@@ -3479,7 +3491,7 @@ html.is-windows .np-header { padding-right: 6px; }
   animation: track-bar 0.36s var(--ease-out);
 }
 .track .cover {
-  transition: transform 0.2s var(--ease-out), border-color 0.16s var(--dur);
+  transition: transform 0.2s var(--ease-out), border-color var(--dur) var(--ease-out);
 }
 .track:hover .cover { transform: scale(1.03); }
 
@@ -3511,7 +3523,7 @@ html.is-windows .np-header { padding-right: 6px; }
 .np-lyrics-sources { animation: ui-soft-rise 0.16s var(--ease-out); }
 .np-lyrics-jump { animation: ui-soft-rise 0.16s var(--ease-out); }
 .np-lyrics-line {
-  transition: color 0.14s ease, font-size 0.16s var(--ease-out), text-underline-offset 0.16s ease;
+  transition: color 0.14s ease, text-underline-offset 0.16s ease;
 }
 
 /* 队列：覆盖式抽屉在宽屏从右侧轻推入；当前行播放头生长 */

@@ -53,12 +53,16 @@ object LyricsProviderIds {
 fun defaultProviderUserAgent(): String =
     "BiliMuse/${com.bilimuse.app.BuildConfig.VERSION_NAME} (https://github.com/Jackiechen259/bilimuse)"
 
-fun defaultProviderClient(): OkHttpClient = OkHttpClient.Builder()
+fun createProviderClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
     .connectTimeout(6, TimeUnit.SECONDS)
     .readTimeout(6, TimeUnit.SECONDS)
     .writeTimeout(6, TimeUnit.SECONDS)
     .retryOnConnectionFailure(false)
+    .followRedirects(false)
+    .followSslRedirects(false)
     .build()
+
+fun defaultProviderClient(): OkHttpClient = createProviderClient(OkHttpClient())
 
 private const val MAX_PROVIDER_BYTES = 4L * 1024 * 1024
 private const val NETEASE_BASE = "https://music.163.com"
@@ -248,7 +252,7 @@ class QQMusicProvider(
             ?.get("lyric")?.stringOrEmpty().orEmpty()
         if (encoded.isBlank()) return null
         val raw = try {
-            Base64.getDecoder().decode(encoded)
+            Base64.getMimeDecoder().decode(encoded)
         } catch (e: IllegalArgumentException) {
             throw IOException("lyric decode failed", e)
         }

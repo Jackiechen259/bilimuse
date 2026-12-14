@@ -7,7 +7,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "sidecar": "bash ../scripts/build_sidecar.sh --if-needed"
+    "sidecar": "node ../scripts/run_sidecar.mjs --if-needed"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

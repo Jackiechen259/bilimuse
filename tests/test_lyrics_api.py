@@ -869,3 +869,51 @@ def test_resolve_meta_reports_pin(api, monkeypatch):
     data = api.client.get(f"/api/lyrics/{BV}").json()
     assert data["status"] == "ok"
     assert data["meta"]["pin"] == {"source": "lrclib", "id": "777"}
+
+
+def test_use_source_preserves_pin_when_auto_calibration_succeeds(api, monkeypatch):
+    from bilimuse import lyrics as lyrics_mod
+
+    async def fake_record(lrclib_id):
+        return record(
+            id=888,
+            syncedLyrics="[00:05.00]第一句歌词\n[00:10.00]第二句歌词\n[00:15.00]第三句歌词",
+        )
+
+    async def fake_sub_lines(bvid):
+        return [
+            lyrics_mod.LyricLine(7.0, "第一句歌词"),
+            lyrics_mod.LyricLine(12.0, "第二句歌词"),
+            lyrics_mod.LyricLine(17.0, "第三句歌词"),
+        ]
+
+    monkeypatch.setattr(api.svc, "_fetch_record", fake_record)
+    monkeypatch.setattr(api.svc, "_calibration_lines", fake_sub_lines)
+
+    res = api.client.post(
+        f"/api/lyrics/{BV}/use",
+        json={"source": "lrclib", "id": "888", "track": "Song", "artist": "Singer"},
+    ).json()
+    assert res["status"] == "ok"
+    assert res["meta"]["pin"] is not None
+    assert res["meta"]["pin"]["id"] == "888"
+    assert api.svc.preferences(BV)["pin"]["id"] == "888"
+
+
+def test_ai_subtitle_merges_only_non_standalone_segments():
+    from bilimuse.lyrics import subtitle_lines
+
+    body = [
+        {"from": 1.0, "to": 2.0, "content": "♪ 前奏 ♪"},
+        {"from": 2.1, "to": 3.0, "content": "第一句"},
+        {"from": 3.1, "to": 4.0, "content": "接着唱"},
+        {"from": 4.1, "to": 5.0, "content": "♪ 间奏 ♪"},
+        {"from": 5.1, "to": 6.0, "content": "第二句"},
+        {"from": 7.0, "to": 8.0, "content": "第三句"},
+        {"from": 9.0, "to": 10.0, "content": "第四句"},
+        {"from": 11.0, "to": 12.0, "content": "第五句"},
+    ]
+    lines = subtitle_lines(body, ai=True)
+    texts = [line.text for line in lines]
+    assert "第一句接着唱" in texts
+    assert not any("间奏" in t and "第二句" in t for t in texts)

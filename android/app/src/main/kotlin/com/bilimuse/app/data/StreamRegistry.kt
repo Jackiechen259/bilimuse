@@ -174,18 +174,23 @@ class StreamRegistry(
             "Accept" to "*/*",
         )
 
-        fun createMediaClient(demoInterceptor: DemoCdnInterceptor): OkHttpClient =
-            OkHttpClient.Builder()
+        fun createMediaClient(
+            demoInterceptor: DemoCdnInterceptor,
+            baseClient: OkHttpClient? = null,
+        ): OkHttpClient {
+            // 每条连接对应一个分块，默认的每 host 5 条会把并发卡住；独立 dispatcher 不抢 API 线程
+            val dispatcher = okhttp3.Dispatcher().apply {
+                maxRequestsPerHost = 64
+                maxRequests = 128
+            }
+            return (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+                .dispatcher(dispatcher)
                 .addInterceptor(demoInterceptor)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .build()
-                .also { client ->
-                    // 每条连接对应一个分块，默认的每 host 5 条会把并发卡住
-                    client.dispatcher.maxRequestsPerHost = 64
-                    client.dispatcher.maxRequests = 128
-                }
+        }
     }
 }

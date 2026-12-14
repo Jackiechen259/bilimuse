@@ -9,20 +9,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl
@@ -32,9 +31,6 @@ import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
@@ -78,11 +74,18 @@ class LyricsRepository(
         context: Context,
         bili: LyricsBiliSource,
         settingsProvider: () -> EngineSettings,
+        lrclibClient: OkHttpClient = defaultLrclibClient(),
+        providers: List<LyricsProvider> = listOf(
+            NeteaseProvider(),
+            QQMusicProvider(),
+        ),
     ) : this(
         configDir = File(context.filesDir, "lyrics"),
         cacheDir = File(context.cacheDir, "lyrics"),
         bili = bili,
         settingsProvider = settingsProvider,
+        lrclibClient = lrclibClient,
+        providers = providers,
     )
 
     private val json = Json {
@@ -90,8 +93,11 @@ class LyricsRepository(
         encodeDefaults = true
     }
 
-    /** 同一个 bvid 的解析用锁合并，避免切歌/重试时重复打 LRCLIB。 */
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    private val storage = LyricsStorage(configDir, cacheDir, json, clock)
+    private val prefsLock: Any get() = storage.prefsLock
+
+    /** 同一个 bvid 的解析用固定分段锁合并，避免竞态与无界增长。 */
+    private val lockStripes = Array(64) { Mutex() }
 
     // 查询结果只驻内存：key 是已发给 LRCLIB 的清洗后查询参数，不落盘
     private val searchCacheLock = Any()
@@ -123,14 +129,17 @@ class LyricsRepository(
         if (!VALID_BVID.matches(bvid)) return LyricsResult.none(LyricsResult.REASON_ERROR)
         val settings = settingsProvider()
         val result = lockFor(bvid).withLock {
-            resolveLocked(bvid, title, upper, durationSec, refresh)
+            withContext(Dispatchers.IO) {
+                resolveLocked(bvid, title, upper, durationSec, refresh)
+            }
         }
         // 本地 / 演示 / 带 pin 的来源没有完整探测阶梯，不能拿它当换源可用性快照；
         // timeout / error 是瞬时失败，也不该在 5 分钟内锁成「不可用」。
         val transient = result.status == LyricsResult.STATUS_NONE &&
             (result.reason == LyricsResult.REASON_TIMEOUT ||
                 result.reason == LyricsResult.REASON_ERROR)
-        val pinned = readPrefs(bvid).pinSource
+        val latestPrefs = withContext(Dispatchers.IO) { readPrefs(bvid) }
+        val pinned = latestPrefs.pinSource
         if (!transient && result.source != SOURCE_LOCAL && result.source != SOURCE_DEMO &&
             pinned == null
         ) {
@@ -145,7 +154,11 @@ class LyricsRepository(
                 ),
             )
         }
-        return applyOffsetSource(result, readPrefs(bvid))
+        return applyOffsetSource(result, latestPrefs)
+    }
+
+    fun close() {
+        searchScope.cancel()
     }
 
     /** 换源菜单：各来源可用性与标签（不写缓存）。 */
@@ -455,11 +468,7 @@ class LyricsRepository(
         val parsed = LyricsLrc.parse(decoded)
         if (parsed.lines.isEmpty()) return null
         return lockFor(bvid).withLock {
-            withContext(Dispatchers.IO) {
-                writeFileAtomically(localFile(bvid), decoded)
-                // 本地文件优先，同时清掉旧缓存，避免删除本地后读到过期的抓取结果。
-                cacheFile(bvid).delete()
-            }
+            storage.saveLocalAndClearCache(bvid, decoded)
             val prefs = readPrefs(bvid)
             applyOffsetSource(
                 LyricsResult(
@@ -480,10 +489,7 @@ class LyricsRepository(
     suspend fun deleteLocal(bvid: String) {
         if (!VALID_BVID.matches(bvid)) return
         lockFor(bvid).withLock {
-            withContext(Dispatchers.IO) {
-                localFile(bvid).delete()
-                cacheFile(bvid).delete()
-            }
+            storage.deleteLocalAndCache(bvid)
         }
     }
 
@@ -493,26 +499,30 @@ class LyricsRepository(
      */
     fun setOffset(bvid: String, offsetMs: Long) {
         if (!VALID_BVID.matches(bvid)) return
-        val prefs = readPrefs(bvid)
-        val clamped = clampOffset(offsetMs)
-        writePrefs(
-            bvid,
-            prefs.copy(
-                offsetMs = clamped,
-                offsetMode = if (clamped != 0L) OFFSET_MODE_MANUAL else OFFSET_MODE_AUTO,
-            ),
-        )
+        synchronized(prefsLock) {
+            val prefs = readPrefs(bvid)
+            val clamped = clampOffset(offsetMs)
+            writePrefs(
+                bvid,
+                prefs.copy(
+                    offsetMs = clamped,
+                    offsetMode = if (clamped != 0L) OFFSET_MODE_MANUAL else OFFSET_MODE_AUTO,
+                ),
+            )
+        }
     }
 
     /** 恢复自动校准：偏移归零并允许下一次解析重新估计。 */
     fun setOffsetModeAuto(bvid: String) {
         if (!VALID_BVID.matches(bvid)) return
-        val prefs = readPrefs(bvid)
-        writePrefs(bvid, prefs.copy(offsetMs = 0L, offsetMode = OFFSET_MODE_AUTO))
+        synchronized(prefsLock) {
+            val prefs = readPrefs(bvid)
+            writePrefs(bvid, prefs.copy(offsetMs = 0L, offsetMode = OFFSET_MODE_AUTO))
+        }
     }
 
     /** 读取某首歌的偏移 / 锁定偏好（界面或测试用）。 */
-    fun preferences(bvid: String): LyricsPrefs = readPrefs(bvid)
+    fun preferences(bvid: String): LyricsPrefs = synchronized(prefsLock) { readPrefs(bvid) }
 
     /**
      * 锁定歌词来源；[source] 传 null 表示回到自动阶梯。
@@ -527,17 +537,19 @@ class LyricsRepository(
         if (next != null && next !in PIN_SOURCES) return
         if (next in setOf(SOURCE_LRCLIB, SOURCE_NETEASE, SOURCE_QQ) && candidate == null) return
         if (candidate != null && candidate.source != next) return
-        val prefs = readPrefs(bvid)
-        writePrefs(
-            bvid,
-            prefs.copy(
-                pinSource = next,
-                pinId = candidate?.id,
-                pinTrack = candidate?.track.orEmpty(),
-                pinArtist = candidate?.artist.orEmpty(),
-                pinDuration = candidate?.duration ?: 0,
-            ),
-        )
+        synchronized(prefsLock) {
+            val prefs = readPrefs(bvid)
+            writePrefs(
+                bvid,
+                prefs.copy(
+                    pinSource = next,
+                    pinId = candidate?.id,
+                    pinTrack = candidate?.track.orEmpty(),
+                    pinArtist = candidate?.artist.orEmpty(),
+                    pinDuration = candidate?.duration ?: 0,
+                ),
+            )
+        }
     }
 
     // ---------------------------------------------------------------- 来源阶梯
@@ -597,9 +609,10 @@ class LyricsRepository(
 
         // 2. 用户锁定的来源（pin）。
         if (prefs.pinSource != null) {
-            resolvePinned(bvid, prefs, upper, durationSec, settings, probe)?.let { pinned ->
-                return cacheResult(bvid, prefs, applyOffsetSource(pinned, prefs))
-            }
+            resolvePinned(bvid, prefs, upper, durationSec, settings, probe)
+                ?.let { (pinned, updatedPrefs) ->
+                    return cacheResult(bvid, updatedPrefs, applyOffsetSource(pinned, updatedPrefs))
+                }
         }
 
         // 3. B 站人工字幕（lan 不以 ai- 开头）。
@@ -697,10 +710,10 @@ class LyricsRepository(
         durationSec: Int,
         settings: EngineSettings,
         probe: Probe,
-    ): LyricsResult? {
+    ): Pair<LyricsResult, LyricsPrefs>? {
         val source = prefs.pinSource ?: return null
         return when (source) {
-            SOURCE_DEMO -> demoResult(prefs.offsetMs)
+            SOURCE_DEMO -> demoResult(prefs.offsetMs) to prefs
             SOURCE_LRCLIB -> {
                 if (!settings.lyricsOnline) {
                     null
@@ -729,13 +742,10 @@ class LyricsRepository(
                             val base = lrclibResult(record, prefs.offsetMs)
                             if (base == null || !base.synced || subtitleDeferred == null) {
                                 subtitleDeferred?.cancel()
-                                return@coroutineScope base
+                                return@coroutineScope base?.let { it to prefs }
                             }
                             val subtitle = runCatching { subtitleDeferred.await() }.getOrNull()
-                            val (calibrated, updated) =
-                                calibrate(bvid, base, prefs, record, subtitle)
-                            if (updated != prefs) writePrefs(bvid, updated)
-                            calibrated
+                            calibrate(bvid, base, prefs, record, subtitle)
                         }
                     }
                 }
@@ -793,9 +803,9 @@ class LyricsRepository(
                                     ?: probe.biliLines(ai = true)
                                 calibrate(
                                     bvid, base, prefs, hit.syncedLyrics, hit.plainLyrics, subtitle,
-                                ).first
+                                )
                             } else {
-                                base
+                                base?.let { it to prefs }
                             }
                         }
                     }
@@ -805,7 +815,8 @@ class LyricsRepository(
                 if (!settings.lyricsBili) {
                     null
                 } else {
-                    biliResult(probe, prefs, ai = false) ?: biliResult(probe, prefs, ai = true)
+                    (biliResult(probe, prefs, ai = false) ?: biliResult(probe, prefs, ai = true))
+                        ?.let { it to prefs }
                 }
             }
             // 本地 LRC 已在阶梯最前面检查过；文件被删掉就继续降级。
@@ -1405,59 +1416,8 @@ class LyricsRepository(
     // ---------------------------------------------------------------- B 站字幕
 
     /** 字幕 JSON 的 `body[{from,to,content}]` → 歌词行；AI 字幕按碎片合并。 */
-    private fun parseSubtitleBody(body: JsonObject, ai: Boolean): List<LyricsLine> {
-        val elements = body["body"].asArrayOrNull() ?: return emptyList()
-        val segments = ArrayList<SubtitleSegment>(elements.size)
-        for (element in elements) {
-            val item = element.asObjectOrNull() ?: continue
-            val raw = item["content"].asStringOrNull()?.trim().orEmpty()
-            if (raw.isEmpty() || PLACEHOLDER_LINE.matches(raw)) continue
-            // AI 字幕里 ♪ ♫ ♬ ♩ 只是「整句唱词」的分段标记：显示前去掉，压缩多余空白。
-            val text = if (ai) stripMusicMarks(raw) else raw
-            if (text.isEmpty()) continue
-            val standalone = ai && raw.any { it in MUSIC_MARKS }
-            val fromMs = secondsToMillis(item["from"]) ?: continue
-            val toMs = secondsToMillis(item["to"]) ?: fromMs
-            segments += SubtitleSegment(fromMs, toMs, text, standalone)
-        }
-        if (!ai) {
-            return segments.sortedBy { it.fromMs }.map { LyricsLine(it.fromMs, it.text) }
-        }
-        // AI 字幕是句子级碎片：间隔 ≤0.3s、合并后 ≤24 字、总跨度 ≤8s 时并成一行。
-        // 带 ♪ 标记的段本身是完整唱词，独立成行，不与相邻碎片合并。
-        val merged = ArrayList<LyricsLine>(segments.size)
-        var current: SubtitleSegment? = null
-        for (segment in segments) {
-            val previous = current
-            if (previous != null && !previous.standalone && !segment.standalone &&
-                segment.fromMs - previous.toMs <= AI_MERGE_GAP_MS &&
-                previous.text.length + segment.text.length <= AI_MERGE_MAX_CHARS &&
-                maxOf(previous.toMs, segment.toMs) - previous.fromMs <= AI_MERGE_MAX_SPAN_MS
-            ) {
-                current = previous.copy(
-                    toMs = maxOf(previous.toMs, segment.toMs),
-                    text = previous.text + segment.text,
-                )
-            } else {
-                if (previous != null) merged += LyricsLine(previous.fromMs, previous.text)
-                current = segment
-            }
-        }
-        current?.let { merged += LyricsLine(it.fromMs, it.text) }
-        return merged.sortedBy { it.timeMs }
-    }
-
-    /** 去掉 AI 字幕的 ♪ 标记并把因此产生的多余空白压成一个空格。 */
-    private fun stripMusicMarks(text: String): String {
-        var result = text
-        for (mark in MUSIC_MARKS) result = result.replace(mark.toString(), " ")
-        return result.replace(WHITESPACE, " ").trim()
-    }
-
-    private fun secondsToMillis(element: JsonElement?): Long? {
-        val value = (element as? JsonPrimitive)?.doubleOrNull ?: return null
-        return (value * 1000).roundToLong()
-    }
+    private fun parseSubtitleBody(body: JsonObject, ai: Boolean): List<LyricsLine> =
+        LyricsSubtitles.parseBody(body, ai)
 
     /** B 站 page_info + 字幕轨的短缓存（换源面板紧跟解析时不再重复请求）。 */
     private suspend fun loadBiliTracks(bvid: String): Pair<List<SubtitleTrack>, Int> {
@@ -1509,6 +1469,8 @@ class LyricsRepository(
                 val (loaded, duration) = loadBiliTracks(bvid)
                 tracks = loaded
                 pageDurationSec = duration
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SocketTimeoutException) {
                 timeout = true
                 return@withLock null
@@ -1543,6 +1505,8 @@ class LyricsRepository(
             } ?: return null
             val lines = try {
                 parseSubtitleBody(bili.subtitleBody(track.url), ai = ai)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SocketTimeoutException) {
                 timeout = true
                 return null
@@ -1577,7 +1541,7 @@ class LyricsRepository(
     /**
      * 用本视频字幕行估计整首偏移；手动模式下只记录 `meta.autoOffsetMs`，不覆盖用户值。
      */
-    private fun calibrate(
+    private suspend fun calibrate(
         bvid: String,
         result: LyricsResult,
         prefs: LyricsPrefs,
@@ -1587,7 +1551,7 @@ class LyricsRepository(
         bvid, result, prefs, record.syncedLyrics, record.plainLyrics, subtitleLines,
     )
 
-    private fun calibrate(
+    private suspend fun calibrate(
         bvid: String,
         result: LyricsResult,
         prefs: LyricsPrefs,
@@ -1596,142 +1560,51 @@ class LyricsRepository(
         subtitleLines: List<LyricsLine>?,
     ): Pair<LyricsResult, LyricsPrefs> {
         if (!result.synced || subtitleLines.isNullOrEmpty()) return result to prefs
-        val refLines = LyricsLrc.parse(syncedLyrics ?: plainLyrics ?: "").lines
-        if (refLines.isEmpty()) return result to prefs
-        val estimate = LyricsOffset.estimate(
-            refLines.map { it.timeMs / 1000.0 to it.text },
-            subtitleLines.map { it.timeMs / 1000.0 to it.text },
-        ) ?: return result to prefs
+        val (refLines, estimate) = withContext(Dispatchers.Default) {
+            val parsed = LyricsLrc.parse(syncedLyrics ?: plainLyrics ?: "").lines
+            if (parsed.isEmpty()) {
+                parsed to null
+            } else {
+                parsed to LyricsOffset.estimate(
+                    parsed.map { it.timeMs / 1000.0 to it.text },
+                    subtitleLines.map { it.timeMs / 1000.0 to it.text },
+                )
+            }
+        }
+        if (refLines.isEmpty() || estimate == null) return result to prefs
         val autoMs = clampOffset((estimate.offset * 1000).roundToLong())
         val meta = result.meta.copy(
             autoOffsetMs = autoMs,
             autoOffsetConfidence = estimate.confidence,
         )
-        if (prefs.offsetMode == OFFSET_MODE_MANUAL) {
-            return result.copy(meta = meta) to prefs
-        }
-        val updated = prefs.copy(offsetMs = autoMs, offsetMode = OFFSET_MODE_AUTO)
-        writePrefs(bvid, updated)
-        return result.copy(offsetMs = updated.offsetMs, meta = meta) to updated
-    }
-
-    private suspend fun readLocal(bvid: String): LyricsLrc.ParseResult? =
-        withContext(Dispatchers.IO) {
-            val file = localFile(bvid)
-            if (!file.isFile || file.length() > LyricsLrc.MAX_BYTES) return@withContext null
-            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
-            val parsed = runCatching { LyricsLrc.parseBytes(bytes) }.getOrNull()
-                ?: return@withContext null
-            parsed.takeIf { it.lines.isNotEmpty() }
-        }
-
-    private fun localFile(bvid: String): File = File(configDir, "$bvid.lrc")
-
-    private fun prefsFile(bvid: String): File = File(configDir, "$bvid.json")
-
-    private fun cacheFile(bvid: String): File = File(cacheDir, "$bvid.json")
-
-    private fun readPrefs(bvid: String): LyricsPrefs {
-        val file = prefsFile(bvid)
-        if (!file.isFile) return LyricsPrefs(offsetMode = OFFSET_MODE_AUTO)
-        return runCatching {
-            val prefs = json.decodeFromString(LyricsPrefs.serializer(), file.readText(Charsets.UTF_8))
-            when (prefs.v) {
-                1, 2 -> {
-                    // 旧文件没有 offsetMode：非零偏移按 manual 迁移，零偏移允许自动校准
-                    val mode = when (prefs.offsetMode) {
-                        OFFSET_MODE_AUTO, OFFSET_MODE_MANUAL -> prefs.offsetMode
-                        else -> if (prefs.offsetMs != 0L) OFFSET_MODE_MANUAL else OFFSET_MODE_AUTO
-                    }
-                    prefs.copy(
-                        offsetMs = clampOffset(prefs.offsetMs),
-                        offsetMode = mode,
-                        v = PREFS_VERSION,
-                    )
-                }
-                else -> LyricsPrefs(offsetMode = OFFSET_MODE_AUTO)
+        return synchronized(prefsLock) {
+            val fresh = readPrefs(bvid)
+            if (fresh.offsetMode == OFFSET_MODE_MANUAL) {
+                return@synchronized result.copy(meta = meta) to fresh
             }
-        }.getOrElse { LyricsPrefs(offsetMode = OFFSET_MODE_AUTO) }
-    }
-
-    private fun writePrefs(bvid: String, prefs: LyricsPrefs) {
-        runCatching {
-            writeFileAtomically(
-                prefsFile(bvid),
-                json.encodeToString(LyricsPrefs.serializer(), prefs),
-            )
+            val updated = fresh.copy(offsetMs = autoMs, offsetMode = OFFSET_MODE_AUTO)
+            writePrefs(bvid, updated)
+            result.copy(offsetMs = updated.offsetMs, meta = meta) to updated
         }
     }
 
-    private fun readCache(bvid: String): LyricsResult? {
-        val file = cacheFile(bvid)
-        if (!file.isFile) return null
-        val envelope = runCatching {
-            json.decodeFromString(LyricsCacheFile.serializer(), file.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return null
-        if (envelope.v != CACHE_VERSION) return null
-        val ttl = if (envelope.result.status == LyricsResult.STATUS_OK) {
-            OK_CACHE_TTL_MS
-        } else {
-            NONE_CACHE_TTL_MS
-        }
-        val age = clock() - envelope.cachedAt
-        if (age < 0 || age > ttl) return null
-        return envelope.result.copy(meta = envelope.result.meta.copy(cached = true))
-    }
+    private suspend fun readLocal(bvid: String): LyricsLrc.ParseResult? = storage.readLocal(bvid)
 
-    private suspend fun saveCache(bvid: String, result: LyricsResult): LyricsResult {
-        val envelope = LyricsCacheFile(
-            cachedAt = clock(),
-            result = result.copy(meta = result.meta.copy(cached = false)),
-        )
-        withContext(Dispatchers.IO) {
-            runCatching {
-                writeFileAtomically(
-                    cacheFile(bvid),
-                    json.encodeToString(LyricsCacheFile.serializer(), envelope),
-                )
-            }
-        }
-        return result
-    }
+    private fun localFile(bvid: String): File = storage.localFile(bvid)
 
-    /**
-     * 原子写：先写 `*.tmp` 再 replace，避免进程被杀 / 写一半时留下半截文件。
-     *
-     * 与 Python 的 tmp + `os.replace` 对齐；失败时删除 tmp，不影响已有文件。
-     */
-    private fun writeFileAtomically(file: File, text: String) {
-        val dir = file.parentFile
-        dir?.mkdirs()
-        val tmp = File(dir, "${file.name}.tmp")
-        try {
-            tmp.writeText(text, Charsets.UTF_8)
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (e: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
-        }
-    }
+    private fun readPrefs(bvid: String): LyricsPrefs = storage.readPrefs(bvid)
 
-    /**
-     * 同一 bvid 的解析锁；数量超过 [MAX_LOCKS] 且锁当前空闲时清理，
-     * 避免长时间使用后按 bvid 无界增长。
-     */
+    private fun writePrefs(bvid: String, prefs: LyricsPrefs) = storage.writePrefs(bvid, prefs)
+
+    private fun readCache(bvid: String): LyricsResult? = storage.readCache(bvid)
+
+    private suspend fun saveCache(bvid: String, result: LyricsResult): LyricsResult =
+        storage.saveCache(bvid, result)
+
+    /** 固定分段锁：避免无界增长与淘汰竞态。 */
     private fun lockFor(bvid: String): Mutex {
-        if (locks.size > MAX_LOCKS) {
-            locks.entries.removeAll { !it.value.isLocked }
-        }
-        return locks.computeIfAbsent(bvid) { Mutex() }
+        val idx = (bvid.hashCode() and 0x7fffffff) % lockStripes.size
+        return lockStripes[idx]
     }
 
     /** 设置关闭后对应来源直接跳过：缓存里来自该来源的结果也不再用。 */
@@ -1770,14 +1643,6 @@ class LyricsRepository(
         object Missing : Fetch
         class Failed : Fetch
     }
-
-    private data class SubtitleSegment(
-        val fromMs: Long,
-        val toMs: Long,
-        val text: String,
-        /** AI 字幕里带 ♪ 等标记的段：本身是完整唱词，独立成行不参与合并。 */
-        val standalone: Boolean = false,
-    )
 
     private data class LrclibRecord(
         val id: Long,
@@ -1840,14 +1705,6 @@ class LyricsRepository(
             plainLyrics = plainLyrics,
         )
     }
-
-    /** 抓取缓存文件：带结构版本与写入时间。 */
-    @Serializable
-    private data class LyricsCacheFile(
-        val v: Int = CACHE_VERSION,
-        val cachedAt: Long = 0L,
-        val result: LyricsResult,
-    )
 
     private data class SearchCacheEntry(
         val expiresAt: Long,
@@ -1913,13 +1770,17 @@ class LyricsRepository(
         fun userAgent(): String =
             "BiliMuse/${BuildConfig.VERSION_NAME} (https://github.com/Jackiechen259/bilimuse)"
 
-        /** LRCLIB 专用客户端：6 秒超时、不自动重试；与本机 B 站客户端完全隔离。 */
-        fun defaultLrclibClient(): OkHttpClient = OkHttpClient.Builder()
+        /** LRCLIB 专用客户端：6 秒超时、不自动重试、不跟随重定向；与本机 B 站客户端隔离。 */
+        fun createLrclibClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+
+        fun defaultLrclibClient(): OkHttpClient = createLrclibClient(OkHttpClient())
 
         /** 合法 bvid：只允许字母数字，避免任何路径拼接风险。 */
         private val VALID_BVID = Regex("^[A-Za-z0-9]{1,24}$")
@@ -1928,15 +1789,8 @@ class LyricsRepository(
 
 // ---------------------------------------------------------------- 文件级常量
 
-private const val CACHE_VERSION = 3
-private const val PREFS_VERSION = 2
-private const val OK_CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
-private const val NONE_CACHE_TTL_MS = 6L * 60 * 60 * 1000
 private const val MIN_AI_LINES = 4
 private const val MAX_LOCKS = 256
-private const val AI_MERGE_GAP_MS = 300L
-private const val AI_MERGE_MAX_CHARS = 24
-private const val AI_MERGE_MAX_SPAN_MS = 8_000L
 
 /** LRCLIB 查询与缓存参数（与 Python 一致）。 */
 private const val LRCLIB_CONCURRENCY = 4
@@ -1957,19 +1811,6 @@ private const val LYRIC_FETCH_TOP = 5
 private const val SEARCH_RESULTS_PER_SOURCE = 5
 private const val SEARCH_RESULTS_TOTAL = 15
 private const val PROVIDER_CACHE_MAX = 128
-
-/** 偏移来源：系统自动校准 / 用户手动。 */
-private const val OFFSET_MODE_AUTO = "auto"
-private const val OFFSET_MODE_MANUAL = "manual"
-
-/** AI 字幕里标记「整句唱词」边界的音符；显示前去掉。 */
-private val MUSIC_MARKS = charArrayOf('♪', '♫', '♬', '♩')
-
-/** 空白压缩（AI 字幕去标记后可能留下多余空格）。 */
-private val WHITESPACE = Regex("""\s+""")
-
-/** 占位内容：`♪ 音乐 ♪` 之类，没有实际歌词。 */
-private val PLACEHOLDER_LINE = Regex("""^[♪♫\s]*音乐?[♪♫\s]*$""")
 
 /** 演示歌词：三端同一份文案，不落盘、不联网。 */
 private val DEMO_LINES = listOf(

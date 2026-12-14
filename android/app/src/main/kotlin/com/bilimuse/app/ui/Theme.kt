@@ -15,8 +15,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -122,7 +122,7 @@ private val CreamPalette = BiliPalette(
     isLight = true,
 )
 
-val LocalBiliPalette = staticCompositionLocalOf { InkPalette }
+val LocalBiliPalette = compositionLocalOf { InkPalette }
 
 private fun paletteFor(theme: AppTheme): BiliPalette = when (theme) {
     AppTheme.INK -> InkPalette

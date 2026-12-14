@@ -26,10 +26,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
+
+private const val MAX_READER_BUFFER_BYTES = 12 * 1024 * 1024
 
 object BtrConfig {
     val MIRROR_HOSTS = listOf(
@@ -148,9 +152,12 @@ class BtrStream internal constructor(
 
     val pool = CdnPool(sources)
 
-    @Volatile
-    var concurrency: Int = initialConcurrency.coerceAtLeast(1)
-        private set
+    private val concurrencyRef = AtomicInteger(initialConcurrency.coerceAtLeast(1))
+    var concurrency: Int
+        get() = concurrencyRef.get()
+        private set(value) {
+            concurrencyRef.set(value)
+        }
 
     @Volatile
     var maxConcurrency: Int = maxConcurrency.coerceAtLeast(1)
@@ -159,10 +166,9 @@ class BtrStream internal constructor(
 
     /** 设置页改并发数后，立即作用到已经解析好的流上。 */
     fun applyLimits(maxConcurrency: Int) {
-        this.maxConcurrency = maxConcurrency.coerceAtLeast(1)
-        if (concurrency > this.maxConcurrency) {
-            concurrency = this.maxConcurrency
-        }
+        val clamped = maxConcurrency.coerceAtLeast(1)
+        this.maxConcurrency = clamped
+        concurrencyRef.updateAndGet { cur -> min(cur, clamped) }
     }
 
     /** 后台测速完成后把新节点塞进池子；太慢的直接丢掉。 */
@@ -177,8 +183,9 @@ class BtrStream internal constructor(
     }
 
     private fun rampUp() {
-        if (concurrency < maxConcurrency) {
-            concurrency = min(maxConcurrency, concurrency + 2)
+        val cap = maxConcurrency
+        concurrencyRef.updateAndGet { cur ->
+            if (cur < cap) min(cap, cur + 2) else cur
         }
     }
 
@@ -211,8 +218,11 @@ class BtrStream internal constructor(
                 val block = ByteArray(64 * 1024)
                 while (buffer.size() < length) {
                     currentCoroutineContext().ensureActive()
-                    val room = length - buffer.size()
-                    val want = min(block.size, room)
+                    val want = if (skip > 0) {
+                        min(block.size.toLong(), skip).toInt()
+                    } else {
+                        min(block.size, length - buffer.size())
+                    }
                     val n = input.read(block, 0, want)
                     if (n == -1) break
                     var dataOffset = 0
@@ -233,6 +243,9 @@ class BtrStream internal constructor(
             call.cancel()
             throw e
         } catch (e: IOException) {
+            if (!currentCoroutineContext()[Job]?.isActive.let { it != false } || call.isCanceled()) {
+                throw CancellationException("请求已取消", e)
+            }
             if (buffer.size() == 0) {
                 pool.reportError(src)
                 throw if (e is StreamException) e else StreamException(e.message ?: "网络错误", e)
@@ -352,10 +365,16 @@ class BtrStream internal constructor(
         private val start: Long,
         private val endExclusive: Long?,
     ) : ChunkReader {
-        private val queue = LinkedBlockingQueue<ChunkEvent>(8)
+        private val maxBufferedChunks =
+            (MAX_READER_BUFFER_BYTES / chunkSize.coerceAtLeast(1)).coerceIn(2, 8)
+        private val queue = LinkedBlockingQueue<ChunkEvent>(maxBufferedChunks.coerceAtMost(6))
+        private val terminal = AtomicReference<ChunkEvent?>(null)
         private var current: ByteArray? = null
         private var currentPos = 0
+        @Volatile
         private var failure: Throwable? = null
+        @Volatile
+        private var closedByCaller = false
 
         private val job = scope.launch { produce() }
 
@@ -370,6 +389,7 @@ class BtrStream internal constructor(
             try {
                 val end = min(endExclusive ?: totalSize, totalSize).coerceAtLeast(start)
                 if (start >= end) {
+                    terminal.compareAndSet(null, ChunkEvent.End)
                     queue.offer(ChunkEvent.End)
                     return
                 }
@@ -384,7 +404,7 @@ class BtrStream internal constructor(
                     var index = 0
                     try {
                         while (index < offsets.size) {
-                            val window = concurrency + prefetchChunks
+                            val window = min(concurrency + prefetchChunks, maxBufferedChunks)
                             while (inflight.size < window && index + inflight.size < offsets.size) {
                                 val off = offsets[index + inflight.size]
                                 inflight[off] = async(Dispatchers.IO) {
@@ -396,17 +416,28 @@ class BtrStream internal constructor(
                             emit(ChunkEvent.Data(data))
                             index += 1
                         }
+                        terminal.compareAndSet(null, ChunkEvent.End)
                         queue.offer(ChunkEvent.End)
                     } finally {
                         inflight.values.forEach { it.cancel() }
                     }
                 }
             } catch (e: CancellationException) {
-                queue.offer(ChunkEvent.End)
+                val event = if (closedByCaller) {
+                    ChunkEvent.End
+                } else {
+                    val err = StreamException("音频流已中止", e)
+                    failure = err
+                    ChunkEvent.Failure(err)
+                }
+                terminal.compareAndSet(null, event)
+                queue.offer(event)
                 throw e
             } catch (t: Throwable) {
                 failure = t
-                queue.offer(ChunkEvent.Failure(t))
+                val event = ChunkEvent.Failure(t)
+                terminal.compareAndSet(null, event)
+                queue.offer(event)
             }
         }
 
@@ -416,15 +447,24 @@ class BtrStream internal constructor(
                 val cur = current
                 if (cur == null || currentPos >= cur.size) {
                     val event = try {
-                        queue.poll(500, TimeUnit.MILLISECONDS)
+                        queue.poll(200, TimeUnit.MILLISECONDS)
                     } catch (e: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return -1
                     }
                     if (event == null) {
                         if (job.isCompleted && queue.isEmpty()) {
-                            failure?.let { throw StreamException("音频流读取失败", it) }
-                            return -1
+                            when (val term = terminal.get()) {
+                                is ChunkEvent.Failure -> throw StreamException(
+                                    term.error.message ?: "音频流读取失败",
+                                    term.error,
+                                )
+                                ChunkEvent.End, null -> {
+                                    failure?.let { throw StreamException("音频流读取失败", it) }
+                                    return -1
+                                }
+                                is ChunkEvent.Data -> Unit
+                            }
                         }
                         continue
                     }
@@ -454,7 +494,9 @@ class BtrStream internal constructor(
         }
 
         override fun close() {
+            closedByCaller = true
             job.cancel()
+            terminal.compareAndSet(null, ChunkEvent.End)
             queue.clear()
             queue.offer(ChunkEvent.End)
         }
@@ -510,13 +552,19 @@ class SimpleStream(
         private val start: Long,
         private val endExclusive: Long?,
     ) : ChunkReader {
+        @Volatile
         private var call: okhttp3.Call? = null
+        @Volatile
         private var response: okhttp3.Response? = null
+        @Volatile
         private var input: InputStream? = null
         private var skip = 0L
         private var remaining: Long? = endExclusive?.let { max(0L, it - start) }
+        private var discardBuf: ByteArray? = null
         private var opened = false
+        @Volatile
         private var failure: Throwable? = null
+        private val closeLock = Any()
 
         private fun open() {
             if (opened) return
@@ -549,12 +597,14 @@ class SimpleStream(
             try {
                 open()
                 val source = input ?: return -1
-                val discard = ByteArray(64 * 1024)
                 while (true) {
                     if (skip > 0) {
-                        val n = source.read(discard, 0, min(discard.size.toLong(), skip).toInt())
+                        val buf = discardBuf
+                            ?: ByteArray(min(64L * 1024L, skip).toInt()).also { discardBuf = it }
+                        val n = source.read(buf, 0, min(buf.size.toLong(), skip).toInt())
                         if (n == -1) return -1
                         skip -= n
+                        if (skip == 0L) discardBuf = null
                         continue
                     }
                     val limit = remaining
@@ -586,10 +636,12 @@ class SimpleStream(
         }
 
         override fun close() {
-            response?.close()
-            call?.cancel()
-            response = null
-            input = null
+            synchronized(closeLock) {
+                response?.close()
+                call?.cancel()
+                response = null
+                input = null
+            }
         }
     }
 

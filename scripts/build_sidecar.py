@@ -106,10 +106,7 @@ def pick_python() -> str:
     return found
 
 
-def host_triple() -> str:
-    triple = os.environ.get("TAURI_ENV_TARGET_TRIPLE", "").strip()
-    if triple:
-        return triple
+def rustc_host_triple() -> str:
     try:
         output = subprocess.run(
             ["rustc", "-vV"], capture_output=True, text=True, check=True
@@ -120,6 +117,19 @@ def host_triple() -> str:
         if line.startswith("host: "):
             return line[len("host: ") :].strip()
     return ""
+
+
+def host_triple() -> str:
+    triple = os.environ.get("TAURI_ENV_TARGET_TRIPLE", "").strip()
+    rustc_host = rustc_host_triple()
+    if triple:
+        if rustc_host and triple != rustc_host:
+            fail(
+                f"TAURI_ENV_TARGET_TRIPLE={triple} 与宿主机 {rustc_host} 不一致；"
+                "PyInstaller 不支持跨架构或跨系统交叉打包边车"
+            )
+        return triple
+    return rustc_host
 
 
 def ensure_pyinstaller(python: str) -> None:
@@ -135,8 +145,12 @@ def sidecar_sources() -> list[Path]:
 
     `__pycache__` 里的 .pyc 每次运行都会变，算进来会让 --if-needed 永远失效。
     """
-    sources = [ROOT / "pyproject.toml", ROOT / "requirements.txt"]
-    sources.append(ROOT / "scripts" / "sidecar_entry.py")
+    sources = [
+        ROOT / "pyproject.toml",
+        ROOT / "requirements.txt",
+        Path(__file__).resolve(),
+        ROOT / "scripts" / "sidecar_entry.py",
+    ]
     for path in (ROOT / "bilimuse").rglob("*"):
         if path.is_file() and "__pycache__" not in path.parts:
             sources.append(path)

@@ -32,7 +32,7 @@ bilimuse = "bilimuse.__main__:main"
 include = ["bilimuse*"]
 
 [tool.setuptools.package-data]
-bilimuse = ["web/*"]
+bilimuse = ["web/*", "web/js/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

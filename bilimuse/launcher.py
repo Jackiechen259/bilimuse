@@ -31,7 +31,6 @@ def create_socket(host: str, port: int) -> socket.socket:
     else:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
-    sock.set_inheritable(True)
     return sock
 
 

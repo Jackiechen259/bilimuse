@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,11 +74,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.bilimuse.app.R
+import com.bilimuse.app.player.PlayerProgressState
 import com.bilimuse.app.player.PlayerUiState
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.absoluteValue
@@ -204,9 +209,9 @@ fun PlayingBars(
 ) {
     val motion = LocalMotion.current
     val animate = motion.enabled && active
-    val levels = if (animate) {
+    val animatedLevels: List<State<Float>>? = if (animate) {
         val transition = rememberInfiniteTransition(label = "playing-bars")
-        val first by transition.animateFloat(
+        val first = transition.animateFloat(
             initialValue = 0.22f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -215,7 +220,7 @@ fun PlayingBars(
             ),
             label = "bar1",
         )
-        val second by transition.animateFloat(
+        val second = transition.animateFloat(
             initialValue = 0.95f,
             targetValue = 0.26f,
             animationSpec = infiniteRepeatable(
@@ -224,7 +229,7 @@ fun PlayingBars(
             ),
             label = "bar2",
         )
-        val third by transition.animateFloat(
+        val third = transition.animateFloat(
             initialValue = 0.4f,
             targetValue = 0.92f,
             animationSpec = infiniteRepeatable(
@@ -234,16 +239,16 @@ fun PlayingBars(
             label = "bar3",
         )
         listOf(first, second, third)
-    } else if (active) {
-        // 系统关闭动画时仍然保留「正在播放」的静态标识。
-        listOf(0.92f, 0.62f, 0.8f)
     } else {
-        listOf(0.32f, 0.22f, 0.28f)
+        null
     }
+    // 系统关闭动画时仍然保留「正在播放」的静态标识。
+    val staticLevels = if (active) listOf(0.92f, 0.62f, 0.8f) else listOf(0.32f, 0.22f, 0.28f)
     Canvas(modifier.size(18.dp, 16.dp)) {
         val barWidth = size.width / 5f
         val gap = barWidth / 2f
-        levels.forEachIndexed { index, level ->
+        for (index in 0..2) {
+            val level = animatedLevels?.get(index)?.value ?: staticLevels[index]
             val barHeight = (size.height * level).coerceAtLeast(2f)
             drawRect(
                 color = color,
@@ -357,7 +362,7 @@ private fun FlatSwitch(checked: Boolean) {
     ) {
         Box(
             Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(15.dp)
                 .background(thumbColor),
         )
@@ -384,25 +389,36 @@ fun ProgressLine(
             value.snapTo(target)
         }
     }
-    Box(
-        modifier = modifier
-            .height(2.dp)
-            .background(track),
-    ) {
-        if (value.value > 0f) {
-            Box(
-                Modifier
-                    .fillMaxWidth(value.value)
-                    .height(2.dp)
-                    .background(color),
+    Canvas(modifier.height(2.dp)) {
+        drawRect(color = track, size = size)
+        val fraction = value.value.coerceIn(0f, 1f)
+        if (fraction > 0f) {
+            drawRect(
+                color = color,
+                size = Size(size.width * fraction, size.height),
             )
         }
     }
 }
 
 @Composable
+private fun MiniProgressLine(
+    progressFlow: StateFlow<PlayerProgressState>,
+    resetKey: String,
+) {
+    val progressState by progressFlow.collectAsStateWithLifecycle()
+    val progress = if (progressState.durationMs > 0L) {
+        progressState.positionMs.toFloat() / progressState.durationMs
+    } else {
+        0f
+    }
+    ProgressLine(progress, Modifier.fillMaxWidth(), color = BiliPinkStrong, resetKey = resetKey)
+}
+
+@Composable
 fun MiniPlayer(
     state: PlayerUiState,
+    progressFlow: StateFlow<PlayerProgressState>,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -414,11 +430,6 @@ fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val dragX = remember { Animatable(0f) }
-    val progress = if (state.durationMs > 0L) {
-        state.positionMs.toFloat() / state.durationMs
-    } else {
-        0f
-    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -427,7 +438,7 @@ fun MiniPlayer(
             .navigationBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(BiliLine))
-        ProgressLine(progress, Modifier.fillMaxWidth(), color = BiliPinkStrong, resetKey = state.bvid)
+        MiniProgressLine(progressFlow = progressFlow, resetKey = state.bvid)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

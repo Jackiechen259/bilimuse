@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -33,8 +34,8 @@ import java.security.MessageDigest
 class GitHubUpdater(
     context: Context,
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
-    private val api: GitHubReleaseApi = GitHubReleaseApi(BuildConfig.UPDATE_REPO),
     private val httpClient: OkHttpClient = BiliClient.defaultHttpClient(),
+    private val api: GitHubReleaseApi = GitHubReleaseApi(BuildConfig.UPDATE_REPO, httpClient = httpClient),
 ) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -68,6 +69,10 @@ class GitHubUpdater(
         update: AppUpdate,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
+        val downloadUrl = update.asset.url.toHttpUrlOrNull()
+        if (downloadUrl == null || !isTrustedDownloadUrl(downloadUrl.scheme, downloadUrl.host)) {
+            throw UpdateException("更新包下载地址不在可信域名内")
+        }
         val dir = updateDir()
         if (!dir.isDirectory && !dir.mkdirs()) {
             throw UpdateException("无法创建更新目录")
@@ -80,11 +85,15 @@ class GitHubUpdater(
         val part = File(dir, "${target.name}.part")
         try {
             val request = Request.Builder()
-                .url(update.asset.url)
+                .url(downloadUrl)
                 .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
             httpClient.newCall(request).execute().use { response ->
+                val finalUrl = response.request.url
+                if (!isTrustedDownloadUrl(finalUrl.scheme, finalUrl.host)) {
+                    throw UpdateException("更新包重定向到不可信域名")
+                }
                 if (!response.isSuccessful) {
                     throw UpdateException("下载更新失败：HTTP ${response.code}")
                 }
@@ -169,21 +178,31 @@ class GitHubUpdater(
         }
         val installedSignatures = fingerprints(installed, includeHistory = true)
         val archiveSignatures = fingerprints(archive, includeHistory = false)
-        if (installedSignatures.isNotEmpty() &&
-            archiveSignatures.isNotEmpty() &&
-            installedSignatures.intersect(archiveSignatures).isEmpty()
-        ) {
+        if (installedSignatures.isEmpty() || archiveSignatures.isEmpty()) {
+            return "无法校验更新包签名，已取消安装"
+        }
+        if (installedSignatures.intersect(archiveSignatures).isEmpty()) {
             return "更新包签名与当前应用不一致，无法覆盖安装。请到 GitHub Releases 手动下载"
         }
         val archiveVersion = AppVersion.parse(archive.versionName)
-        if (archiveVersion != null && archiveVersion.toString() != update.version) {
+            ?: return "更新包版本信息无效，已取消安装"
+        if (archiveVersion.toString() != update.version) {
             return "更新包内部版本（$archiveVersion）与 Release（${update.version}）不一致"
         }
         return null
     }
 
     private fun updateDir(): File =
-        File(app.getExternalFilesDir(null) ?: app.filesDir, "updates")
+        File(app.filesDir, "updates")
+
+    private fun isTrustedDownloadUrl(scheme: String, host: String): Boolean {
+        if (!scheme.equals("https", ignoreCase = true)) return false
+        val lower = host.lowercase()
+        return lower == "github.com" ||
+            lower.endsWith(".github.com") ||
+            lower == "githubusercontent.com" ||
+            lower.endsWith(".githubusercontent.com")
+    }
 
     private fun safeName(version: String): String =
         version.replace(Regex("[^0-9A-Za-z._-]"), "_")
@@ -207,7 +226,7 @@ class GitHubUpdater(
     private fun fingerprints(info: PackageInfo, includeHistory: Boolean): Set<String> {
         val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signing = info.signingInfo ?: return emptySet()
-            if (includeHistory) {
+            if (includeHistory && !signing.hasMultipleSigners()) {
                 signing.signingCertificateHistory.orEmpty().toList()
             } else {
                 signing.apkContentsSigners.orEmpty().toList()

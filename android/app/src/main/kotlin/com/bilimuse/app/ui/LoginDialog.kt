@@ -213,7 +213,7 @@ fun LoginDialog(
                     // 等待扫码时有一条很淡的扫描线上下扫过；只是提示，不阻挡点击。
                     if (qrBitmap != null && !expired && motion.enabled) {
                         val transition = rememberInfiniteTransition(label = "qr-scan")
-                        val scan by transition.animateFloat(
+                        val scanState = transition.animateFloat(
                             initialValue = 0f,
                             targetValue = 1f,
                             animationSpec = infiniteRepeatable(
@@ -229,7 +229,7 @@ fun LoginDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .height(2.dp)
-                                .offset { androidx.compose.ui.unit.IntOffset(0, (scan * 232f * density).toInt()) }
+                                .offset { androidx.compose.ui.unit.IntOffset(0, (scanState.value * 232f * density).toInt()) }
                                 .background(BiliPinkStrong),
                         )
                     }

@@ -51,6 +51,10 @@ def main(argv: list[str] | None = None) -> int:
     server.state.demo_mode = args.demo
     # 官方登录窗口由桌面壳负责打开；网页版没有这层壳，相关接口直接 404
     server.state.desktop_shell = desktop
+    if desktop:
+        server.state.desktop_token = os.environ.get("BILIMUSE_DESKTOP_TOKEN", "").strip()
+    else:
+        server.state.desktop_token = ""
 
     announce = None
     if not desktop:

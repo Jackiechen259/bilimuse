@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .config import CONFIG_DIR, SESSION_FILE
+from .config import SESSION_FILE, atomic_write_text
 
 
 @dataclass
@@ -59,7 +58,6 @@ def load() -> Session:
 
 
 def save(session: Session) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     session.updated_at = time.time()
     payload = {
         "cookies": session.cookies,
@@ -69,10 +67,11 @@ def save(session: Session) -> None:
         "vip": session.vip,
         "updated_at": session.updated_at,
     }
-    tmp = SESSION_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), "utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(SESSION_FILE)
+    atomic_write_text(
+        SESSION_FILE,
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        mode=0o600,
+    )
 
 
 def clear() -> None:

@@ -10,11 +10,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,15 +30,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -64,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,7 +71,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -89,6 +87,7 @@ import com.bilimuse.app.data.Folder
 import com.bilimuse.app.data.TrackItem
 import com.bilimuse.app.data.UserInfo
 import com.bilimuse.app.player.PlayerUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
@@ -108,13 +107,18 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var folderPickerOpen by rememberSaveable { mutableStateOf(false) }
     val motion = LocalMotion.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(searchOpen) {
         if (searchOpen) focusRequester.requestFocus()
+    }
+    LaunchedEffect(state.folders.isEmpty()) {
+        if (state.folders.isEmpty()) folderPickerOpen = false
     }
     androidx.activity.compose.BackHandler(enabled = searchOpen) {
         searchOpen = false
@@ -181,10 +185,30 @@ fun LibraryScreen(
         }
 
         if (state.folders.isNotEmpty()) {
-            FolderChips(
+            FolderTabBar(
                 folders = state.folders,
                 selectedId = state.selectedFolderId,
-                onFolderClick = onFolderClick,
+                playingFolderId = if (player.bvid.isNotEmpty()) state.playingFolderId else null,
+                pickerOpen = folderPickerOpen,
+                onFolderClick = { folder ->
+                    if (folder.id == state.selectedFolderId) {
+                        if (state.error != null) {
+                            onRetry()
+                        } else if (
+                            listState.firstVisibleItemIndex > 0 ||
+                            listState.firstVisibleItemScrollOffset > 0
+                        ) {
+                            scope.launch {
+                                if (motion.enabled) listState.animateScrollToItem(0)
+                                else listState.scrollToItem(0)
+                            }
+                        }
+                    } else {
+                        onFolderClick(folder)
+                    }
+                },
+                onOpenPicker = { folderPickerOpen = true },
+                modifier = Modifier.staggerIn(index = 1, distance = 6.dp),
             )
         }
 
@@ -200,13 +224,41 @@ fun LibraryScreen(
             AnimatedContent(
                 targetState = stage to state.selectedFolderId,
                 transitionSpec = {
-                    (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
-                        slideInVertically(
-                            initialOffsetY = { 12 },
-                            animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
-                        )).togetherWith(
-                        fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+                    val dir = folderSwitchDirection(
+                        folders = state.folders,
+                        previousId = initialState.second,
+                        currentId = targetState.second,
                     )
+                    if (dir != 0) {
+                        (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                            slideInHorizontally(
+                                initialOffsetX = { if (dir > 0) it / 16 else -it / 16 },
+                                animationSpec = motion.tween(
+                                    MotionTokens.Base,
+                                    easing = MotionEase.OutQuart,
+                                ),
+                            )).togetherWith(
+                            fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)) +
+                                slideOutHorizontally(
+                                    targetOffsetX = { if (dir > 0) -it / 24 else it / 24 },
+                                    animationSpec = motion.tween(
+                                        MotionTokens.Fast,
+                                        easing = MotionEase.In,
+                                    ),
+                                ),
+                        )
+                    } else {
+                        (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                            slideInVertically(
+                                initialOffsetY = { 12 },
+                                animationSpec = motion.tween(
+                                    MotionTokens.Base,
+                                    easing = MotionEase.OutQuart,
+                                ),
+                            )).togetherWith(
+                            fadeOut(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+                        )
+                    }
                 },
                 label = "library-stage",
                 modifier = Modifier.fillMaxSize(),
@@ -233,6 +285,26 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    if (folderPickerOpen && state.folders.isNotEmpty()) {
+        FolderPickerSheet(
+            folders = state.folders,
+            allFolderCount = state.allFolders.size,
+            selectedId = state.selectedFolderId,
+            playingFolderId = if (player.bvid.isNotEmpty()) state.playingFolderId else null,
+            isPlaying = player.isPlaying,
+            onSelect = { folder ->
+                folderPickerOpen = false
+                if (folder.id == state.selectedFolderId) {
+                    if (state.error != null) onRetry()
+                } else {
+                    onFolderClick(folder)
+                }
+            },
+            onManageFolders = onManageFolders,
+            onDismiss = { folderPickerOpen = false },
+        )
     }
 }
 
@@ -342,152 +414,71 @@ private fun AccountAvatar(user: UserInfo, demo: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FolderChips(
-    folders: List<Folder>,
-    selectedId: Long?,
-    onFolderClick: (Folder) -> Unit,
-) {
-    val motion = LocalMotion.current
-    val haptics = rememberHaptics()
-    val rowState = rememberLazyListState()
-    LaunchedEffect(selectedId, folders) {
-        val index = folders.indexOfFirst { it.id == selectedId }
-        if (index < 0) return@LaunchedEffect
-        val visible = rowState.layoutInfo.visibleItemsInfo
-        if (visible.none { it.index == index }) {
-            if (motion.enabled && visible.isNotEmpty()) {
-                rowState.animateScrollToItem(index)
-            } else {
-                rowState.scrollToItem(index)
-            }
-        }
-    }
-    LazyRow(
-        state = rowState,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        itemsIndexed(folders, key = { _, folder -> folder.id }) { index, folder ->
-            val selected = folder.id == selectedId
-            val interactionSource = remember { MutableInteractionSource() }
-            val container by animateColorAsState(
-                targetValue = if (selected) BiliSelected else BiliPanel,
-                animationSpec = motion.tween(MotionTokens.Fast),
-                label = "chip-container",
-            )
-            val borderColor by animateColorAsState(
-                targetValue = BiliLine,
-                animationSpec = motion.tween(MotionTokens.Fast),
-                label = "chip-border",
-            )
-            val labelColor by animateColorAsState(
-                targetValue = if (selected) BiliPinkText else BiliText,
-                animationSpec = motion.tween(MotionTokens.Fast),
-                label = "chip-label",
-            )
-            val lineAlpha by animateFloatAsState(
-                targetValue = if (selected) 1f else 0f,
-                animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
-                label = "chip-line",
-            )
-            Surface(
-                onClick = {
-                    haptics.tick()
-                    onFolderClick(folder)
-                },
-                shape = RoundedCornerShape(2.dp),
-                color = container,
-                border = BorderStroke(1.dp, borderColor),
-                interactionSource = interactionSource,
-                modifier = Modifier
-                    .widthIn(max = 240.dp)
-                    .staggerIn(index = index, distance = 7.dp, key = folder.id)
-                    .pressScale(interactionSource, pressedScale = 0.96f),
-            ) {
-                Box(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = folder.title,
-                            color = labelColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 190.dp),
-                        )
-                        if (folder.count > 0) {
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                text = folder.count.toString(),
-                                color = BiliMuted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .graphicsLayer {
-                                scaleX = lineAlpha
-                                alpha = lineAlpha
-                            }
-                            .background(BiliPinkStrong),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun FolderHeader(state: LibraryUiState, onManageFolders: () -> Unit) {
     val motion = LocalMotion.current
-    val title = state.folderTitle.ifBlank {
-        if (state.demo) "演示 · 合成器浪潮" else "我的收藏夹"
+    val hasFolders = state.folders.isNotEmpty()
+    val subtitle = when {
+        state.loadingTracks -> "正在加载…"
+        state.search.isNotBlank() -> "${state.tracks.size} 个搜索结果"
+        state.demo -> "本地合成音轨 · 每条连接限速 320 KB/s"
+        state.total > 0 -> "${state.total} 个视频 · 点击任意一行播放"
+        else -> "选择一个收藏夹"
     }
     Row(
         Modifier
             .fillMaxWidth()
-            .staggerIn(index = 3, distance = 8.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom,
+            .staggerIn(index = 2, distance = 8.dp)
+            .padding(
+                start = 16.dp,
+                end = if (hasFolders) 8.dp else 16.dp,
+                top = if (hasFolders) 4.dp else 8.dp,
+                bottom = if (hasFolders) 4.dp else 8.dp,
+            ),
+        verticalAlignment = if (hasFolders) Alignment.CenterVertically else Alignment.Bottom,
     ) {
-        Column(Modifier.weight(1f)) {
-            AnimatedContent(
-                targetState = title,
-                transitionSpec = {
-                    fadeIn(motion.tween(MotionTokens.Fast)).togetherWith(
-                        fadeOut(motion.tween(MotionTokens.Fast)),
+        if (hasFolders) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                color = BiliMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            val title = state.folderTitle.ifBlank {
+                if (state.demo) "演示 · 合成器浪潮" else "我的收藏夹"
+            }
+            Column(Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = title,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Fast)).togetherWith(
+                            fadeOut(motion.tween(MotionTokens.Fast)),
+                        )
+                    },
+                    label = "folder-title",
+                ) { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                },
-                label = "folder-title",
-            ) { text ->
+                }
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = text,
-                    style = MaterialTheme.typography.titleMedium,
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = BiliMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = when {
-                    state.loadingTracks -> "正在加载…"
-                    state.search.isNotBlank() -> "${state.tracks.size} 个搜索结果"
-                    state.demo -> "本地合成音轨 · 每条连接限速 320 KB/s"
-                    state.total > 0 -> "${state.total} 个视频 · 点击任意一行播放"
-                    else -> "选择一个收藏夹"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = BiliMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
         AnimatedVisibility(
             visible = state.user.loggedIn || state.demo,

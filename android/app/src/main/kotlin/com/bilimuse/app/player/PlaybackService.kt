@@ -2,9 +2,11 @@ package com.bilimuse.app.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Process
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -21,6 +23,7 @@ import com.bilimuse.app.data.TrackItem
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -92,7 +95,12 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val current = player
-        if (current == null || !current.playWhenReady || current.mediaItemCount == 0) {
+        if (current == null ||
+            !current.playWhenReady ||
+            current.mediaItemCount == 0 ||
+            current.playbackState == Player.STATE_IDLE ||
+            current.playbackState == Player.STATE_ENDED
+        ) {
             stopSelf()
         }
     }
@@ -124,6 +132,8 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     LibraryResult.ofItem(item, params)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LibraryResult.ofError<MediaItem>(libraryErrorCode(e))
             }
@@ -140,6 +150,8 @@ class PlaybackService : MediaLibraryService() {
         serviceScope.launch {
             val result: LibraryResult<ImmutableList<MediaItem>> = try {
                 LibraryResult.ofItemList(block(), params)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LibraryResult.ofError<ImmutableList<MediaItem>>(libraryErrorCode(e))
             }
@@ -170,6 +182,8 @@ class PlaybackService : MediaLibraryService() {
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // 解析失败时把原条目交回给 Media3，由播放器给出明确的播放错误，
                 // 不要让 Future 永远不完成。
@@ -186,7 +200,29 @@ class PlaybackService : MediaLibraryService() {
         else -> LibraryResult.RESULT_ERROR_UNKNOWN
     }
 
+    private fun isAllowedController(controller: MediaSession.ControllerInfo): Boolean {
+        val uid = controller.uid
+        if (uid == Process.myUid() || uid == Process.SYSTEM_UID) return true
+        val pkg = controller.packageName
+        return pkg == packageName ||
+            pkg == "com.android.systemui" ||
+            pkg == "com.android.bluetooth" ||
+            pkg == "com.google.android.bluetooth" ||
+            pkg == "com.google.android.projection.gearhead" ||
+            pkg == "com.android.car.media"
+    }
+
     private inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            if (!isAllowedController(controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
+            return super.onConnect(session, controller)
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,

@@ -1,6 +1,8 @@
 package com.bilimuse.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -36,14 +38,30 @@ class BiliClient(
     private val apiBase: String = API,
 ) : LyricsBiliSource {
     private val lock = Any()
+    private val authMutex = Mutex()
     private val cookies = LinkedHashMap<String, String>()
     private var current: SessionData = sessionSink.load()
+    private val apiHost: String? = apiBase.toHttpUrlOrNull()?.host?.lowercase()
 
     init {
         synchronized(lock) { cookies.putAll(current.cookies) }
     }
 
-    private val client = httpClient.newBuilder().followRedirects(true).build()
+    private val client = httpClient.newBuilder()
+        .followRedirects(true)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host.lowercase()
+            val allowCookie = host == "bilibili.com" ||
+                host.endsWith(".bilibili.com") ||
+                (apiHost != null && host == apiHost)
+            if (allowCookie || req.header("Cookie") == null) {
+                chain.proceed(req)
+            } else {
+                chain.proceed(req.newBuilder().removeHeader("Cookie").build())
+            }
+        }
+        .build()
 
     /**
      * 字幕下载专用客户端：**不跟随重定向**。
@@ -85,10 +103,23 @@ class BiliClient(
 
     private fun captureCookies(response: Response) {
         for (header in response.headers("Set-Cookie")) {
-            val pair = header.substringBefore(';').trim()
+            val parts = header.split(';')
+            val pair = parts.firstOrNull()?.trim() ?: continue
             val equals = pair.indexOf('=')
             if (equals <= 0) continue
-            putCookie(pair.substring(0, equals).trim(), pair.substring(equals + 1).trim())
+            val name = pair.substring(0, equals).trim()
+            val value = pair.substring(equals + 1).trim()
+            if (name.isBlank()) continue
+            val expired = parts.drop(1).any { attr ->
+                val trimmed = attr.trim()
+                trimmed.equals("Max-Age=0", ignoreCase = true) ||
+                    trimmed.startsWith("Max-Age=-", ignoreCase = true)
+            }
+            if (value.isBlank() || expired) {
+                synchronized(lock) { cookies.remove(name) }
+            } else {
+                putCookie(name, value)
+            }
         }
     }
 
@@ -96,6 +127,7 @@ class BiliClient(
         url: String,
         params: Map<String, String> = emptyMap(),
         needLogin: Boolean = false,
+        overrideCookieHeader: String? = null,
     ): JsonElement = withContext(Dispatchers.IO) {
         if (needLogin && !loggedIn) throw NotLoggedInException()
         val httpUrl = url.toHttpUrl().newBuilder().apply {
@@ -109,7 +141,8 @@ class BiliClient(
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .header("Accept", "application/json, text/plain, */*")
             .get()
-        cookieHeader().takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
+        val cookieStr = overrideCookieHeader ?: cookieHeader()
+        cookieStr.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
 
         val call = client.newCall(builder.build())
         val response = try {
@@ -119,7 +152,9 @@ class BiliClient(
             throw BiliException(-1, "网络连接失败，请检查网络后重试")
         }
         response.use { response ->
-            captureCookies(response)
+            if (overrideCookieHeader == null) {
+                captureCookies(response)
+            }
             if (!response.isSuccessful) {
                 throw BiliException(-1, "HTTP ${response.code}")
             }
@@ -180,31 +215,46 @@ class BiliClient(
      * 验证码 SDK；这里让官方页在 WebView 里完成登录，再把 cookie 换进原生会话。
      * 先临时替换 cookie → nav 校验 → 成功持久化；失败恢复原来的登录态。
      */
-    suspend fun completeLoginFromCookies(newCookies: Map<String, String>): UserInfo {
-        val previousCookies: Map<String, String>
-        val previousSession: SessionData
-        synchronized(lock) {
-            previousCookies = LinkedHashMap(cookies)
-            previousSession = current
-            cookies.clear()
+    suspend fun completeLoginFromCookies(newCookies: Map<String, String>): UserInfo =
+        authMutex.withLock {
+            val cleaned = LinkedHashMap<String, String>()
             newCookies.forEach { (name, value) ->
-                if (name.isNotBlank() && value.isNotBlank()) cookies[name] = value
+                val k = name.trim()
+                val v = value.trim()
+                if (k.isNotBlank() && v.isNotBlank() && !k.contains(';') && !k.contains('=') &&
+                    '\r' !in k && '\n' !in k && '\r' !in v && '\n' !in v
+                ) {
+                    cleaned[k] = v
+                }
             }
-            current = SessionData(cookies = cookieSnapshot())
-        }
-        return try {
-            val user = refreshProfile()
-            sessionSink.save(session)
-            user
-        } catch (e: Exception) {
+            if (cleaned["SESSDATA"].isNullOrBlank()) {
+                throw BiliException(-1, "缺少 SESSDATA")
+            }
+            val header = cleaned.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            val data = requestData(
+                "$apiBase/x/web-interface/nav",
+                overrideCookieHeader = header,
+            ).asObjectOrNull() ?: JsonObject(emptyMap())
+            if (data["isLogin"].asBooleanOrNull() != true) throw NotLoggedInException()
+            val vip = data["vipStatus"].asIntOrNull() == 1 ||
+                data["vip"].asObjectOrNull()?.get("status").asBooleanOrNull() == true
+            val fallbackMid = cleaned["DedeUserID"]?.toLongOrNull() ?: 0L
+            val updated = SessionData(
+                mid = data["mid"].asLongOrNull() ?: fallbackMid,
+                uname = data["uname"].asStringOrNull().orEmpty(),
+                face = httpsUrl(data["face"].asStringOrNull().orEmpty()),
+                vip = vip,
+                cookies = cleaned,
+                updatedAt = System.currentTimeMillis() / 1000,
+            )
             synchronized(lock) {
                 cookies.clear()
-                cookies.putAll(previousCookies)
-                current = previousSession
+                cookies.putAll(cleaned)
+                current = updated
             }
-            throw e
+            sessionSink.save(updated)
+            updated.public()
         }
-    }
 
     fun logout() {
         synchronized(lock) {
@@ -510,12 +560,14 @@ class BiliClient(
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val REFERER = "https://www.bilibili.com"
 
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        fun createClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+
+        fun defaultHttpClient(): OkHttpClient = createClient(OkHttpClient())
 
         fun httpsUrl(url: String): String = when {
             url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
@@ -624,7 +676,7 @@ private val AUDIO_QUALITY = mapOf(
 
 /** 从 dash 里挑一条最适合当音乐听的音轨：Hi-Res > 杜比 > 最高码率。 */
 fun pickAudio(dash: JsonObject, preferLossless: Boolean = true): AudioStream {
-    data class Candidate(val stream: AudioStream, val lossless: Boolean)
+    data class Candidate(val stream: AudioStream, val tier: Int)
 
     val candidates = mutableListOf<Candidate>()
 
@@ -637,7 +689,13 @@ fun pickAudio(dash: JsonObject, preferLossless: Boolean = true): AudioStream {
             ?.filter { it.isNotEmpty() }
             ?.map(BiliClient::httpsUrl)
             ?: emptyList()
-        val lossless = quality == "Hi-Res 无损" || quality == "杜比全景声"
+        val tier = when {
+            !preferLossless && (quality == "Hi-Res 无损" || quality == "杜比全景声") -> 0
+            !preferLossless -> 1
+            quality == "Hi-Res 无损" -> 2
+            quality == "杜比全景声" -> 1
+            else -> 0
+        }
         candidates += Candidate(
             AudioStream(
                 url = BiliClient.httpsUrl(url),
@@ -648,7 +706,7 @@ fun pickAudio(dash: JsonObject, preferLossless: Boolean = true): AudioStream {
                     ?: obj["mime_type"].asStringOrNull().orEmpty(),
                 quality = quality,
             ),
-            lossless,
+            tier,
         )
     }
 
@@ -666,7 +724,7 @@ fun pickAudio(dash: JsonObject, preferLossless: Boolean = true): AudioStream {
         throw BiliException(-404, "该视频没有可用的音频流（可能是番剧或需大会员）")
     }
     return candidates
-        .sortedWith(compareBy<Candidate>({ if (it.lossless) 1 else 0 }, { it.stream.bandwidth }))
+        .sortedWith(compareBy<Candidate>({ it.tier }, { it.stream.bandwidth }))
         .last()
         .stream
 }

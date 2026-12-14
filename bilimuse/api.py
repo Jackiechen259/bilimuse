@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 import urllib.parse
@@ -23,6 +24,10 @@ _MIXIN_KEY_TAB = [
 # 收藏夹列表接口的 ps 上限：B 站对 ps > 40 直接回 -400「请求错误」，
 # 和是否登录无关，所以这里统一兜底，避免调用方传入过大的分页。
 FAV_MAX_PAGE_SIZE = 40
+
+# WBI 密钥与收藏夹列表的进程内短缓存有效期（秒）
+_WBI_TTL = 1800.0
+_FOLDERS_TTL = 60.0
 
 # dash 中音频流的 id -> 中文说明
 AUDIO_QUALITY = {
@@ -75,6 +80,12 @@ def subtitle_url(url: str) -> str:
         raise BiliError(-1, "字幕地址必须使用 https")
     if parsed.username is not None or parsed.password is not None:
         raise BiliError(-1, "字幕地址不允许包含账号信息")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise BiliError(-1, "字幕地址端口无效") from exc
+    if "\r" in parsed.path or "\n" in parsed.path or "\r" in parsed.query or "\n" in parsed.query:
+        raise BiliError(-1, "字幕地址格式无效")
     host = (parsed.hostname or "").lower()
     if not host or "\\" in host or not host.isascii():
         raise BiliError(-1, "字幕地址不在允许的域名内")
@@ -86,7 +97,37 @@ def subtitle_url(url: str) -> str:
     return urllib.parse.urlunsplit(("https", host, parsed.path, parsed.query, ""))
 
 
+AUDIO_CDN_HOSTS = (
+    "bilivideo.com",
+    "bilivideo.cn",
+    "bilivideo.net",
+    "akamaized.net",
+    "hdslb.com",
+    "szbdyd.com",
+)
+
+
+def validate_audio_url(url: str) -> str:
+    """校验真实 B 站音轨地址：只允许 https 且域名属于允许的 CDN 后缀。"""
+    raw = str(url or "").strip()
+    if not raw:
+        raise BiliError(-1, "音频流地址为空")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() != "https":
+        raise BiliError(-1, "音频流地址必须使用 https")
+    if parsed.username is not None or parsed.password is not None:
+        raise BiliError(-1, "音频流地址不允许包含账号信息")
+    host = (parsed.hostname or "").lower()
+    if not host or "\\" in host or not host.isascii():
+        raise BiliError(-1, "音频流地址域名不合法")
+    if not any(host == d or host.endswith("." + d) for d in AUDIO_CDN_HOSTS):
+        raise BiliError(-1, "音频流地址不在允许的 CDN 域名内")
+    return raw
+
+
 def _mixin_key(orig: str) -> str:
+    if len(orig) < 64:
+        raise BiliError(-1, "WBI 密钥无效")
     return "".join(orig[i] for i in _MIXIN_KEY_TAB)[:32]
 
 
@@ -95,6 +136,11 @@ class BiliClient:
 
     def __init__(self, session: Session):
         self.session = session
+        self._auth_lock = asyncio.Lock()
+        self._wbi_lock = asyncio.Lock()
+        self._wbi_cache: tuple[str, str, float] | None = None
+        self._buvid_lock = asyncio.Lock()
+        self._folders_cache: tuple[list[dict[str, Any]], float] | None = None
         self.http = httpx.AsyncClient(
             headers={
                 "User-Agent": UA,
@@ -107,7 +153,15 @@ class BiliClient:
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
         )
         if session.cookies:
-            self.http.cookies.update(session.cookies)
+            self._set_bili_cookies(session.cookies)
+
+    def _set_bili_cookies(
+        self, cookies: dict[str, str], *, replace: bool = False
+    ) -> None:
+        if replace:
+            self.http.cookies.clear()
+        for k, v in cookies.items():
+            self.http.cookies.set(k, v, domain=".bilibili.com")
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -125,30 +179,54 @@ class BiliClient:
             raise NotLoggedIn()
         resp = await self.http.get(url, params=params)
         resp.raise_for_status()
-        body = resp.json()
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise BiliError(-1, "B 站返回了无法解析的响应") from exc
+        if not isinstance(body, dict):
+            raise BiliError(-1, "B 站返回了无效的响应格式")
         code = int(body.get("code", 0))
         if code != 0:
             raise BiliError(code, str(body.get("message", "")), body.get("data"))
         return body.get("data") or {}
 
+    def _cache_wbi_from_nav(self, data: dict[str, Any]) -> tuple[str, str]:
+        wbi = data.get("wbi_img") or {}
+        img = str(wbi.get("img_url", "")).rsplit("/", 1)[-1].split(".")[0]
+        sub = str(wbi.get("sub_url", "")).rsplit("/", 1)[-1].split(".")[0]
+        if img and sub:
+            self._wbi_cache = (img, sub, time.monotonic() + _WBI_TTL)
+        return img, sub
+
+    def invalidate_caches(self) -> None:
+        self._wbi_cache = None
+        self._folders_cache = None
+
     async def ensure_buvid(self) -> None:
         """部分接口要求 buvid3/buvid4，缺了就补一个。"""
         if "buvid3" in self.http.cookies:
             return
-        try:
-            data = await self._get(f"{API}/x/frontend/finger/spi")
-            for key, val in (("buvid3", data.get("b_3")), ("buvid4", data.get("b_4"))):
-                if val:
-                    self.http.cookies.set(key, val, domain=".bilibili.com")
-        except (httpx.HTTPError, BiliError, ValueError):
-            pass
+        async with self._buvid_lock:
+            if "buvid3" in self.http.cookies:
+                return
+            try:
+                data = await self._get(f"{API}/x/frontend/finger/spi")
+                for key, val in (("buvid3", data.get("b_3")), ("buvid4", data.get("b_4"))):
+                    if val:
+                        self.http.cookies.set(key, val, domain=".bilibili.com")
+            except (httpx.HTTPError, BiliError, ValueError):
+                pass
 
-    async def _wbi_keys(self) -> tuple[str, str]:
-        data = await self._get(f"{API}/x/web-interface/nav")
-        wbi = data.get("wbi_img") or {}
-        img = str(wbi.get("img_url", "")).rsplit("/", 1)[-1].split(".")[0]
-        sub = str(wbi.get("sub_url", "")).rsplit("/", 1)[-1].split(".")[0]
-        return img, sub
+    async def _wbi_keys(self, *, force: bool = False) -> tuple[str, str]:
+        now = time.monotonic()
+        if not force and self._wbi_cache is not None and self._wbi_cache[2] > now:
+            return self._wbi_cache[0], self._wbi_cache[1]
+        async with self._wbi_lock:
+            now = time.monotonic()
+            if not force and self._wbi_cache is not None and self._wbi_cache[2] > now:
+                return self._wbi_cache[0], self._wbi_cache[1]
+            data = await self._get(f"{API}/x/web-interface/nav")
+            return self._cache_wbi_from_nav(data)
 
     @staticmethod
     def _sign_wbi(params: dict[str, Any], img_key: str, sub_key: str) -> dict[str, Any]:
@@ -179,8 +257,12 @@ class BiliClient:
             f"{PASSPORT}/x/passport-login/web/qrcode/poll",
             params={"qrcode_key": key, "source": "main-mini"},
         )
-        body = resp.json()
-        data = body.get("data") or {}
+        resp.raise_for_status()
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise BiliError(-1, "B 站返回了无法解析的响应") from exc
+        data = (body.get("data") if isinstance(body, dict) else None) or {}
         code = int(data.get("code", body.get("code", -1)))
         if code == 86101:
             return {"status": "pending", "message": "等待扫码"}
@@ -204,10 +286,35 @@ class BiliClient:
                     cookies[k] = v
         if "SESSDATA" not in cookies:
             raise BiliError(-1, "登录成功但没拿到 SESSDATA")
-        self.session.cookies = cookies
-        self.session.mid = int(cookies.get("DedeUserID", 0) or 0)
-        self.http.cookies.update(cookies)
-        await self.refresh_profile()
+
+        async with self._auth_lock:
+            previous = (
+                dict(self.session.cookies),
+                self.session.mid,
+                self.session.uname,
+                self.session.face,
+                self.session.vip,
+            )
+            try:
+                mid = int(cookies.get("DedeUserID", 0) or 0)
+            except ValueError:
+                mid = 0
+            self.session.cookies = cookies
+            self.session.mid = mid
+            self._set_bili_cookies(cookies, replace=True)
+            try:
+                await self.refresh_profile()
+            except Exception:
+                (
+                    self.session.cookies,
+                    self.session.mid,
+                    self.session.uname,
+                    self.session.face,
+                    self.session.vip,
+                ) = previous
+                self._set_bili_cookies(previous[0], replace=True)
+                raise
+            self.invalidate_caches()
         return {"status": "success", "message": "登录成功", "cookies": cookies}
 
     async def login_from_cookies(self, cookies: dict[str, str]) -> dict[str, Any]:
@@ -215,7 +322,7 @@ class BiliClient:
 
         B 站账号密码 / 短信验证码登录都必须先过极验，自己实现验证码 SDK 既脆弱
         又容易踩风控。所以桌面壳内嵌 B 站官方登录页，成功后只把 .bilibili.com
-        的 cookie 交到这里：先临时替换登录态，用 nav 校验；失败则恢复原状态，
+        的 cookie 交到这里：先用临时请求头调 nav 校验；成功后再原子切换登录态，
         密码始终不进入本程序。
         """
         cleaned: dict[str, str] = {}
@@ -224,51 +331,51 @@ class BiliClient:
             value = str(raw_value).strip()
             if not name or not value or len(name) > 64 or len(value) > 8192:
                 continue
+            if any(ch in name for ch in ";=\r\n") or any(ch in value for ch in "\r\n"):
+                continue
             cleaned[name] = value
         if not cleaned.get("SESSDATA"):
             raise BiliError(-1, "登录窗口没有返回 SESSDATA")
 
-        previous = (
-            dict(self.session.cookies),
-            self.session.mid,
-            self.session.uname,
-            self.session.face,
-            self.session.vip,
-        )
         try:
-            mid = int(cleaned.get("DedeUserID", 0) or 0)
+            fallback_mid = int(cleaned.get("DedeUserID", 0) or 0)
         except ValueError:
-            mid = 0
-        self.session.cookies = cleaned
-        self.session.mid = mid
-        self.http.cookies.clear()
-        self.http.cookies.update(cleaned)
+            fallback_mid = 0
 
-        try:
-            user = await self.refresh_profile()
-        except Exception:
-            (
-                self.session.cookies,
-                self.session.mid,
-                self.session.uname,
-                self.session.face,
-                self.session.vip,
-            ) = previous
-            self.http.cookies.clear()
-            self.http.cookies.update(previous[0])
-            raise
+        cookie_header = "; ".join(f"{k}={v}" for k, v in cleaned.items())
+        async with self._auth_lock:
+            resp = await self.http.get(
+                f"{API}/x/web-interface/nav",
+                headers={"Cookie": cookie_header},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            if not isinstance(body, dict):
+                raise BiliError(-1, "B 站返回了无效的响应格式")
+            code = int(body.get("code", 0))
+            if code != 0:
+                raise BiliError(code, str(body.get("message", "")), body.get("data"))
+            data = body.get("data") or {}
+            if not data.get("isLogin"):
+                raise NotLoggedIn()
 
-        # nav 可能补了 buvid3 之类的 cookie，一并收进登录态
-        merged = dict(cleaned)
-        for cookie in self.http.cookies.jar:
-            name = cookie.name or ""
-            value = cookie.value or ""
-            if not name or not value or len(value) > 8192:
-                continue
-            if "bilibili" in (cookie.domain or ""):
-                merged[name] = value
-        self.session.cookies = merged
-        return user
+            merged = dict(cleaned)
+            for cookie in resp.cookies.jar:
+                cname = cookie.name or ""
+                cval = cookie.value or ""
+                if cname and cval and len(cval) <= 8192 and "bilibili" in (cookie.domain or ""):
+                    merged[cname] = cval
+
+            self.session.cookies = merged
+            self.session.mid = int(data.get("mid", fallback_mid) or fallback_mid)
+            self.session.uname = str(data.get("uname", ""))
+            self.session.face = str(data.get("face", ""))
+            vip = data.get("vipStatus") == 1 or bool((data.get("vip") or {}).get("status"))
+            self.session.vip = vip
+            self._set_bili_cookies(merged, replace=True)
+            self.invalidate_caches()
+            self._cache_wbi_from_nav(data)
+            return self.session.public()
 
     async def refresh_profile(self) -> dict[str, Any]:
         data = await self._get(f"{API}/x/web-interface/nav")
@@ -279,11 +386,18 @@ class BiliClient:
         self.session.face = str(data.get("face", ""))
         vip = data.get("vipStatus") == 1 or bool((data.get("vip") or {}).get("status"))
         self.session.vip = vip
+        self._cache_wbi_from_nav(data)
         return self.session.public()
 
     # ---------------------------------------------------------------- 收藏夹
 
-    async def folders(self) -> list[dict[str, Any]]:
+    async def folders(self, *, force: bool = False) -> list[dict[str, Any]]:
+        if (
+            not force
+            and self._folders_cache is not None
+            and self._folders_cache[1] > time.monotonic()
+        ):
+            return [dict(f) for f in self._folders_cache[0]]
         if not self.session.mid:
             await self.refresh_profile()
         data = await self._get(
@@ -302,6 +416,7 @@ class BiliClient:
                     "fav_state": int(f.get("fav_state") or 0),
                 }
             )
+        self._folders_cache = ([dict(f) for f in out], time.monotonic() + _FOLDERS_TTL)
         return out
 
     async def folder_items(
@@ -468,9 +583,18 @@ def pick_audio(dash: dict[str, Any], prefer_lossless: bool = True) -> dict[str, 
     if not candidates:
         raise BiliError(-404, "该视频没有可用的音频流（可能是番剧或需大会员）")
 
-    # 无损优先，其次码率
+    # 无损优先（Hi-Res > 杜比 > 普通音轨），其次码率
     def rank(c: dict[str, Any]) -> tuple[int, int]:
-        return (1 if c["quality"] in {"Hi-Res 无损", "杜比全景声"} else 0, c["bandwidth"])
+        if not prefer_lossless:
+            tier = 0 if c["quality"] in {"Hi-Res 无损", "杜比全景声"} else 1
+            return (tier, c["bandwidth"])
+        if c["quality"] == "Hi-Res 无损":
+            tier = 2
+        elif c["quality"] == "杜比全景声":
+            tier = 1
+        else:
+            tier = 0
+        return (tier, c["bandwidth"])
 
     candidates.sort(key=rank, reverse=True)
     return candidates[0]

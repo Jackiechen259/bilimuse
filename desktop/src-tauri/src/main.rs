@@ -19,10 +19,11 @@ mod update;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{
     window::Color, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -36,7 +37,7 @@ const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const WINDOW_BG: Color = Color(11, 11, 12, 255);
 
 fn main() {
-    let app = tauri::Builder::default()
+    let builder_result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -68,8 +69,15 @@ fn main() {
             update::start(app.handle().clone());
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("BiliMuse 启动失败");
+        .build(tauri::generate_context!());
+
+    let app = match builder_result {
+        Ok(app) => app,
+        Err(err) => {
+            append_log(&format!("BiliMuse 启动失败：{err}"));
+            panic!("BiliMuse 启动失败：{err}");
+        }
+    };
 
     app.run(|_handle, event| {
         if let RunEvent::Exit = event {
@@ -125,16 +133,152 @@ fn polish_window(_window: &WebviewWindow) {}
 
 // ---------------------------------------------------------------- 边车进程
 
-fn sidecar_slot() -> &'static Mutex<Option<Child>> {
-    static SLOT: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+#[derive(Default)]
+struct SidecarState {
+    child: Option<Child>,
+    shutting_down: bool,
 }
 
-fn shutdown_sidecar() {
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::Relaxed)
+}
+
+fn sidecar_slot() -> &'static Mutex<SidecarState> {
+    static SLOT: OnceLock<Mutex<SidecarState>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(SidecarState::default()))
+}
+
+pub(crate) fn shutdown_sidecar() {
+    SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    let mut taken = None;
     if let Ok(mut slot) = sidecar_slot().lock() {
-        if let Some(mut child) = slot.take() {
-            append_log(&format!("应用退出，停止本地引擎（pid={}）", child.id()));
-            terminate(&mut child);
+        slot.shutting_down = true;
+        taken = slot.child.take();
+    }
+    if let Some(mut child) = taken {
+        append_log(&format!("应用退出，停止本地引擎（pid={}）", child.id()));
+        terminate(&mut child);
+    }
+}
+
+fn generate_desktop_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: isize,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                0,
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(format!("生成安全令牌失败：NTSTATUS {status:#x}"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|err| format!("打开 /dev/urandom 失败：{err}"))?;
+        f.read_exact(&mut bytes)
+            .map_err(|err| format!("生成安全令牌失败：{err}"))?;
+    }
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn attach_job_object(child: &Child) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct BasicLimitInfo {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+    #[repr(C)]
+    struct ExtendedLimitInfo {
+        basic_limit_information: BasicLimitInfo,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            h_job: isize,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    static JOB_HANDLE: OnceLock<isize> = OnceLock::new();
+    let job = *JOB_HANDLE.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h == 0 {
+            return 0;
+        }
+        let mut info: ExtendedLimitInfo = std::mem::zeroed();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            h,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &info as *const ExtendedLimitInfo as *const c_void,
+            std::mem::size_of::<ExtendedLimitInfo>() as u32,
+        );
+        if ok == 0 {
+            let _ = CloseHandle(h);
+            return 0;
+        }
+        h
+    });
+    if job != 0 {
+        unsafe {
+            let _ = AssignProcessToJobObject(job, child.as_raw_handle() as isize);
         }
     }
 }
@@ -162,55 +306,77 @@ fn sidecar_candidates() -> Vec<PathBuf> {
         }
     }
     // cargo tauri dev / 手动 cargo run 时，二进制还在 binaries/ 下面
-    out.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("binaries")
-            .join(suffixed),
-    );
+    #[cfg(debug_assertions)]
+    {
+        out.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(suffixed),
+        );
+    }
     out
 }
 
-fn log_file() -> PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
-    }
-    .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-    .unwrap_or_else(std::env::temp_dir);
+fn log_path() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let base = if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        } else {
+            std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        }
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
 
-    let dir = base.join("bilimuse");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("desktop.log");
-    if std::fs::metadata(&path)
-        .map(|meta| meta.len() > LOG_MAX_BYTES)
-        .unwrap_or(false)
-    {
-        let _ = std::fs::remove_file(&path);
-    }
-    path
+        let dir = base.join("bilimuse");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("desktop.log");
+        if std::fs::metadata(&path)
+            .map(|meta| meta.len() > LOG_MAX_BYTES)
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+        path
+    })
+    .clone()
 }
 
-pub(crate) fn append_log(message: &str) {
+fn log_mutex() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn write_log_line(line: &str) {
+    let Ok(_guard) = log_mutex().lock() else {
+        return;
+    };
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_file())
+        .open(log_path())
     {
-        let _ = writeln!(file, "[desktop] {message}");
+        let _ = writeln!(file, "{line}");
     }
 }
 
+pub(crate) fn append_log(message: &str) {
+    write_log_line(&format!("[desktop] {message}"));
+}
+
 fn read_log_tail(max_lines: usize) -> String {
-    let Ok(text) = std::fs::read_to_string(log_file()) else {
+    let Ok(_guard) = log_mutex().lock() else {
+        return String::new();
+    };
+    let Ok(text) = std::fs::read_to_string(log_path()) else {
         return String::new();
     };
     let lines: Vec<&str> = text.lines().rev().take(max_lines).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
-/// 拉起边车并等它报端口；返回端口，失败时返回给用户看的说明。
-fn spawn_backend(demo: bool) -> Result<u16, String> {
+/// 拉起边车并等它报端口；返回 (端口, token)，失败时返回给用户看的说明。
+fn spawn_backend(demo: bool) -> Result<(u16, String), String> {
     let path = sidecar_candidates()
         .into_iter()
         .find(|candidate| candidate.is_file())
@@ -219,8 +385,14 @@ fn spawn_backend(demo: bool) -> Result<u16, String> {
                 .to_string()
         })?;
 
+    let token = generate_desktop_token()?;
+
     let mut command = Command::new(&path);
-    command.arg("--desktop").arg("--port").arg("0");
+    command
+        .arg("--desktop")
+        .arg("--port")
+        .arg("0")
+        .env("BILIMUSE_DESKTOP_TOKEN", &token);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -246,6 +418,9 @@ fn spawn_backend(demo: bool) -> Result<u16, String> {
         .spawn()
         .map_err(|err| format!("无法启动引擎：{}\n{err}", path.display()))?;
 
+    #[cfg(windows)]
+    attach_job_object(&child);
+
     let stdout = child
         .stdout
         .take()
@@ -255,47 +430,53 @@ fn spawn_backend(demo: bool) -> Result<u16, String> {
         .take()
         .ok_or_else(|| "引擎没有 stderr".to_string())?;
 
+    // 立即登记子进程，防止启动期间关闭窗口漏掉清理
+    {
+        let mut slot = sidecar_slot().lock().map_err(|_| "边车状态锁异常".to_string())?;
+        if slot.shutting_down {
+            drop(slot);
+            terminate(&mut child);
+            return Err("应用正在退出".to_string());
+        }
+        slot.child = Some(child);
+    }
+
     // stderr 落到日志文件，出问题时启动页会提示路径
-    let log_path = log_file();
     thread::spawn(move || {
-        let mut sink = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .ok();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if cfg!(debug_assertions) {
                 eprintln!("[bilimuse] {line}");
             }
-            if let Some(file) = sink.as_mut() {
-                let _ = writeln!(file, "{line}");
-            }
+            write_log_line(&line);
         }
     });
 
     let (tx, rx) = mpsc::channel::<u16>();
     thread::spawn(move || {
+        let mut sender = Some(tx);
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let line = line.trim().to_string();
-            if let Some(rest) = line.strip_prefix(READY_PREFIX) {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix(READY_PREFIX) {
                 if let Ok(port) = rest.trim().parse::<u16>() {
-                    let _ = tx.send(port);
-                    return;
+                    if let Some(tx) = sender.take() {
+                        let _ = tx.send(port);
+                    }
+                    continue;
                 }
             }
+            // 持续排空 stdout，避免关闭管道导致边车触发 BrokenPipeError
         }
-        // 进程提前退出时 sender 被丢弃，recv 会返回 Err
     });
 
     match rx.recv_timeout(STARTUP_TIMEOUT) {
-        Ok(port) => {
-            if let Ok(mut slot) = sidecar_slot().lock() {
-                *slot = Some(child);
-            }
-            Ok(port)
-        }
+        Ok(port) => Ok((port, token)),
         Err(err) => {
-            terminate(&mut child);
+            if let Ok(mut slot) = sidecar_slot().lock() {
+                if let Some(mut c) = slot.child.take() {
+                    drop(slot);
+                    terminate(&mut c);
+                }
+            }
             // stderr 线程可能还在把最后几行刷进日志，稍等一下再取尾巴
             std::thread::sleep(Duration::from_millis(150));
             let tail = read_log_tail(12);
@@ -304,7 +485,7 @@ fn spawn_backend(demo: bool) -> Result<u16, String> {
                 RecvTimeoutError::Disconnected => "本地引擎启动失败（进程已退出）。",
                 RecvTimeoutError::Timeout => "本地引擎启动超时。",
             };
-            let mut message = format!("{headline}\n\n日志：{}", log_file().display());
+            let mut message = format!("{headline}\n\n日志：{}", log_path().display());
             if !tail.is_empty() {
                 message.push_str("\n\n");
                 message.push_str(&tail);
@@ -314,14 +495,37 @@ fn spawn_backend(demo: bool) -> Result<u16, String> {
     }
 }
 
-/// 结束边车。Unix 上按进程组杀：onefile 的引导进程和真正的服务进程是两层，
-/// 只 kill 父进程的话，子进程要等 stdin EOF 才退。
+/// 优雅结束边车，超时再强杀：避免 PyInstaller onefile 每次正常退出都泄漏 _MEI* 临时目录。
 fn terminate(child: &mut Child) {
+    // 1) 关闭 stdin 触发边车 watch_stdin() 的优雅退出
+    drop(child.stdin.take());
+
     #[cfg(unix)]
     {
         let pid = child.id() as i32;
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
     #[cfg(windows)]
@@ -330,9 +534,11 @@ fn terminate(child: &mut Child) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let pid = child.id().to_string();
-        // taskkill 是控制台程序。桌面壳本身是 Windows GUI 进程，
-        // 不隐藏窗口的话，退出时会闪出一个 cmd 黑框。
-        let _ = Command::new("taskkill")
+        let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let taskkill = PathBuf::from(system_root)
+            .join("System32")
+            .join("taskkill.exe");
+        let _ = Command::new(taskkill)
             .args(["/F", "/T", "/PID", &pid])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -345,9 +551,9 @@ fn terminate(child: &mut Child) {
 
 fn start_backend(window: &WebviewWindow, demo: bool) {
     match spawn_backend(demo) {
-        Ok(port) => {
+        Ok((port, token)) => {
             // 账号密码 / 短信验证码登录：等本地引擎开始 accept 后再接桥
-            login::run(window.app_handle().clone(), port);
+            login::run(window.app_handle().clone(), port, token);
             let url = format!("http://127.0.0.1:{port}/");
             match url.parse::<Url>() {
                 Ok(url) => {

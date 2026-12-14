@@ -25,11 +25,11 @@ object Wbi {
     ): Map<String, String> {
         val mixin = mixinKey(imgKey + subKey)
         val signed = LinkedHashMap<String, String>()
-        params.forEach { (key, value) -> signed[key] = value?.toString() ?: "" }
+        params.forEach { (key, value) -> signed[key] = filter(value?.toString() ?: "") }
         signed["wts"] = timestamp.toString()
         val query = signed.entries
             .sortedBy { it.key }
-            .joinToString("&") { (key, value) -> "${encode(key)}=${encode(filter(value))}" }
+            .joinToString("&") { (key, value) -> "${encode(key)}=${encode(value)}" }
         signed["w_rid"] = md5(query + mixin)
         return signed
     }

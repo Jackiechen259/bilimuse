@@ -49,20 +49,33 @@ ProbeResult = tuple[int, bool, float, float]
 
 
 def expand_mirrors(url: str, backups: Iterable[str] = ()) -> list[str]:
-    """从一条 playurl 拼出候选节点列表（备份地址 + 已知镜像 host 互换）。"""
+    """从一条 playurl 拼出候选节点列表（保留备份 URL 自身路径与参数 + 已知镜像 host 互换）。"""
     parsed = urllib.parse.urlsplit(url)
-    hosts: list[str] = []
-    for candidate in list(backups) + [url]:
-        host = urllib.parse.urlsplit(candidate).netloc
-        if host and host not in hosts:
-            hosts.append(host)
-    for host in MIRROR_HOSTS:
-        if host not in hosts:
-            hosts.append(host)
-
     out: list[str] = []
-    for host in hosts:
-        out.append(urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, parsed.query, "")))
+    seen_urls: set[str] = set()
+    seen_hosts: set[str] = set()
+
+    def add_url(candidate: str) -> None:
+        if not candidate or candidate in seen_urls:
+            return
+        host = urllib.parse.urlsplit(candidate).netloc
+        if not host:
+            return
+        seen_urls.add(candidate)
+        seen_hosts.add(host)
+        out.append(candidate)
+
+    for candidate in backups:
+        add_url(candidate)
+    add_url(url)
+
+    for host in MIRROR_HOSTS:
+        if host not in seen_hosts:
+            add_url(
+                urllib.parse.urlunsplit(
+                    (parsed.scheme, host, parsed.path, parsed.query, "")
+                )
+            )
     return out
 
 
@@ -90,7 +103,6 @@ class CdnPool:
 
     def __init__(self, sources: list[Source]):
         self.sources = sources
-        self._rr = 0
 
     def __len__(self) -> int:
         return len(self.sources)
@@ -103,6 +115,8 @@ class CdnPool:
         if not alive:
             alive = [s for s in self.sources if s.url not in excluded]
         if not alive:
+            if excluded:
+                return None
             alive = list(self.sources)
             for s in alive:
                 s.errors = 0
@@ -286,6 +300,10 @@ class BTRStream:
                     if data:
                         return data
                 if done:
+                    if not tasks:
+                        if not launch():
+                            break
+                        self.stats.retries += 1
                     deadline = time.monotonic() + self.hedge_delay
                     continue
                 # 还没回包 → 对冲
@@ -325,6 +343,13 @@ class BTRStream:
     ) -> None:
         self._graft_task = asyncio.create_task(_graft(self, probes, pending))
 
+    async def close(self) -> None:
+        task = self._graft_task
+        self._graft_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def _chunk(self, offset: int, length: int) -> bytes:
         data = bytearray()
         rounds = 0
@@ -355,7 +380,8 @@ class BTRStream:
         if start >= end:
             return
 
-        offsets = list(range(start, end, self.chunk_size))
+        chunk_size = max(32 * 1024, self.chunk_size)
+        offsets = list(range(start, end, chunk_size))
         inflight: dict[int, asyncio.Task[bytes]] = {}
         idx = 0
         try:
@@ -364,9 +390,11 @@ class BTRStream:
                 window = self.concurrency + self.prefetch_chunks
                 while len(inflight) < window and idx + len(inflight) < len(offsets):
                     off = offsets[idx + len(inflight)]
-                    inflight[off] = asyncio.create_task(
-                        self._chunk(off, min(self.chunk_size, end - off))
+                    task = asyncio.create_task(
+                        self._chunk(off, min(chunk_size, end - off))
                     )
+                    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+                    inflight[off] = task
                 task = inflight.pop(offsets[idx])
                 data = await task
                 self.stats.bytes_served += len(data)
@@ -386,6 +414,9 @@ class BTRStream:
         async for piece in self.iter_range():
             out += piece
         return bytes(out)
+
+    async def close(self) -> None:
+        return None
 
     def snapshot(self) -> dict:
         return {
@@ -452,6 +483,9 @@ class SimpleStream:
                 if remaining is not None and remaining <= 0:
                     break
 
+    async def close(self) -> None:
+        return None
+
     def snapshot(self) -> dict:
         return {
             "mode": "single",
@@ -498,13 +532,19 @@ async def probe(client: httpx.AsyncClient, url: str, headers: dict[str, str], ti
                 total = int(content_range.rsplit("/", 1)[1])
             except ValueError:
                 total = 0
-        if not total:
-            total = int(resp.headers.get("content-length") or 0)
+        if resp.status_code == 200:
+            try:
+                total = int(resp.headers.get("content-length") or 0)
+            except ValueError:
+                total = 0
+            return total, False, ttfb, 0.0
         received = 0
         async for piece in resp.aiter_bytes(8 * 1024):
             received += len(piece)
+            if received >= PROBE_BYTES:
+                break
         elapsed = max(time.monotonic() - started, 1e-3)
-        return total, resp.status_code == 206, ttfb, received / elapsed
+        return total, True, ttfb, received / elapsed
 
 
 def _probe_result(task: asyncio.Task[ProbeResult]) -> ProbeResult | None:

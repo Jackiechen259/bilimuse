@@ -39,13 +39,16 @@ data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val playbackState: Int = Player.STATE_IDLE,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val bufferedMs: Long = 0L,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffle: Boolean = false,
     val info: TrackInfo? = null,
-    val engine: EngineSnapshot? = null,
+)
+
+data class PlayerProgressState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedMs: Long = 0L,
 )
 
 /**
@@ -98,6 +101,12 @@ class PlayerController(
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private val _progress = MutableStateFlow(PlayerProgressState())
+    val progress: StateFlow<PlayerProgressState> = _progress.asStateFlow()
+
+    private val _engine = MutableStateFlow<EngineSnapshot?>(null)
+    val engine: StateFlow<EngineSnapshot?> = _engine.asStateFlow()
 
     private val _queue = MutableStateFlow(PlayerQueueState())
     val queue: StateFlow<PlayerQueueState> = _queue.asStateFlow()
@@ -159,7 +168,8 @@ class PlayerController(
         ticker = scope.launch {
             while (isActive) {
                 runCatching { sync() }
-                delay(500)
+                val idle = controller?.let { !it.isPlaying && it.playbackState != Player.STATE_BUFFERING } == true
+                delay(if (idle) 1500L else 500L)
             }
         }
     }
@@ -191,15 +201,18 @@ class PlayerController(
                 isPlaying = c.isPlaying,
                 isBuffering = c.playbackState == Player.STATE_BUFFERING,
                 playbackState = c.playbackState,
-                positionMs = c.currentPosition.coerceAtLeast(0L),
                 durationMs = duration,
-                bufferedMs = c.bufferedPosition.coerceAtLeast(0L),
                 repeatMode = c.repeatMode,
                 shuffle = c.shuffleModeEnabled,
                 info = info,
-                engine = engine,
             )
         }
+        _progress.value = PlayerProgressState(
+            positionMs = c.currentPosition.coerceAtLeast(0L),
+            durationMs = duration,
+            bufferedMs = c.bufferedPosition.coerceAtLeast(0L),
+        )
+        _engine.value = engine
         syncQueue(c)
     }
 
@@ -283,10 +296,34 @@ class PlayerController(
             return
         }
         val index = startIndex.coerceIn(0, items.lastIndex)
-        val mediaItems = items.map { it.toMediaItem() }
         queueIds.clear()
         items.forEach { item -> item.bvid.takeIf { it.isNotBlank() }?.let(queueIds::add) }
-        c.setMediaItems(mediaItems, index, 0L)
+        queueDirty = c.shuffleModeEnabled
+        if (items.size <= QUEUE_APPEND_BATCH) {
+            c.setMediaItems(items.map { it.toMediaItem() }, index, 0L)
+        } else {
+            // 先把起播附近窗口塞进 Binder，剩余曲目按批次追加，避免 TransactionTooLargeException
+            val firstBatch = items.subList(0, QUEUE_APPEND_BATCH)
+            if (index < QUEUE_APPEND_BATCH) {
+                c.setMediaItems(firstBatch.map { it.toMediaItem() }, index, 0L)
+                for (batch in items.subList(QUEUE_APPEND_BATCH, items.size).chunked(QUEUE_APPEND_BATCH)) {
+                    c.addMediaItems(batch.map { it.toMediaItem() })
+                }
+            } else {
+                val windowStart = (index - QUEUE_APPEND_BATCH / 2).coerceAtLeast(0)
+                val windowEnd = (windowStart + QUEUE_APPEND_BATCH).coerceAtMost(items.size)
+                val initial = items.subList(windowStart, windowEnd)
+                c.setMediaItems(initial.map { it.toMediaItem() }, index - windowStart, 0L)
+                var prefixOffset = 0
+                for (batch in items.subList(0, windowStart).chunked(QUEUE_APPEND_BATCH)) {
+                    c.addMediaItems(prefixOffset, batch.map { it.toMediaItem() })
+                    prefixOffset += batch.size
+                }
+                for (batch in items.subList(windowEnd, items.size).chunked(QUEUE_APPEND_BATCH)) {
+                    c.addMediaItems(batch.map { it.toMediaItem() })
+                }
+            }
+        }
         c.prepare()
         c.play()
         // 先给 UI 一份完整的队列，不用等时间线事件再通过 Binder 逐条读回来。
@@ -297,7 +334,9 @@ class PlayerController(
             currentIndex = index,
             shuffle = c.shuffleModeEnabled,
         )
-        queueDirty = false
+        if (!c.shuffleModeEnabled) {
+            queueDirty = false
+        }
     }
 
     /**
