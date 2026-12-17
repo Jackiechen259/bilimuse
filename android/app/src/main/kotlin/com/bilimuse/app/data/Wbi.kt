@@ -17,6 +17,23 @@ object Wbi {
         }
     }.take(32)
 
+    fun signQuery(
+        params: Map<String, Any?>,
+        imgKey: String,
+        subKey: String,
+        timestamp: Long = System.currentTimeMillis() / 1000,
+    ): String {
+        val mixin = mixinKey(imgKey + subKey)
+        val cleaned = LinkedHashMap<String, String>()
+        params.forEach { (key, value) -> cleaned[key] = filter(value?.toString() ?: "") }
+        cleaned["wts"] = timestamp.toString()
+        val query = cleaned.entries
+            .sortedBy { it.key }
+            .joinToString("&") { (key, value) -> "${encode(key)}=${encode(value)}" }
+        val wRid = md5(query + mixin)
+        return "$query&w_rid=$wRid"
+    }
+
     fun sign(
         params: Map<String, Any?>,
         imgKey: String,
@@ -36,14 +53,14 @@ object Wbi {
 
     fun filter(value: String): String = value.filterNot { it in "!'()*" }
 
-    /** 与 Python urllib.parse.quote_plus 一致的编码：空格用 +，保留 -_.~。 */
+    /** 与 Python urllib.parse.quote 一致的 RFC 3986 编码：空格用 %20，保留 -_.~。 */
     fun encode(value: String): String {
         val bytes = value.toByteArray(Charsets.UTF_8)
         val out = StringBuilder(bytes.size * 3)
         for (byte in bytes) {
             val ch = byte.toInt() and 0xFF
             when {
-                ch == ' '.code -> out.append('+')
+                ch == ' '.code -> out.append("%20")
                 ch in 'a'.code..'z'.code ||
                     ch in 'A'.code..'Z'.code ||
                     ch in '0'.code..'9'.code ||

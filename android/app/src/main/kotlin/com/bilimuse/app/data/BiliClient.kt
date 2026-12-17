@@ -14,6 +14,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -39,6 +40,8 @@ class BiliClient(
 ) : LyricsBiliSource {
     private val lock = Any()
     private val authMutex = Mutex()
+    private val wbiMutex = Mutex()
+    private var wbiCache: Triple<String, String, Long>? = null
     private val cookies = LinkedHashMap<String, String>()
     private var current: SessionData = sessionSink.load()
     private val apiHost: String? = apiBase.toHttpUrlOrNull()?.host?.lowercase()
@@ -133,14 +136,48 @@ class BiliClient(
         val httpUrl = url.toHttpUrl().newBuilder().apply {
             params.forEach { (key, value) -> addQueryParameter(key, value) }
         }.build()
-        val builder = Request.Builder()
-            .url(httpUrl)
-            .header("User-Agent", UA)
-            .header("Referer", REFERER)
-            .header("Origin", "https://www.bilibili.com")
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .header("Accept", "application/json, text/plain, */*")
-            .get()
+        val builder = newApiRequestBuilder(httpUrl).get()
+        executeJsonRequest(builder, overrideCookieHeader)
+    }
+
+    private suspend fun requestDataEncodedQuery(
+        url: String,
+        encodedQuery: String,
+        needLogin: Boolean = false,
+    ): JsonElement = withContext(Dispatchers.IO) {
+        if (needLogin && !loggedIn) throw NotLoggedInException()
+        val httpUrl = url.toHttpUrl().newBuilder()
+            .encodedQuery(encodedQuery)
+            .build()
+        val builder = newApiRequestBuilder(httpUrl).get()
+        executeJsonRequest(builder, overrideCookieHeader = null)
+    }
+
+    private suspend fun postFormData(
+        url: String,
+        form: Map<String, String>,
+        needLogin: Boolean = true,
+    ): JsonElement = withContext(Dispatchers.IO) {
+        if (needLogin && !loggedIn) throw NotLoggedInException()
+        val body = FormBody.Builder().apply {
+            form.forEach { (k, v) -> add(k, v) }
+        }.build()
+        val builder = newApiRequestBuilder(url.toHttpUrl()).post(body)
+        executeJsonRequest(builder, overrideCookieHeader = null)
+    }
+
+    private fun newApiRequestBuilder(httpUrl: HttpUrl): Request.Builder = Request.Builder()
+        .url(httpUrl)
+        .header("User-Agent", UA)
+        .header("Referer", REFERER)
+        .header("Origin", "https://www.bilibili.com")
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .header("Accept", "application/json, text/plain, */*")
+
+    private fun executeJsonRequest(
+        builder: Request.Builder,
+        overrideCookieHeader: String?,
+    ): JsonElement {
         val cookieStr = overrideCookieHeader ?: cookieHeader()
         cookieStr.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
 
@@ -151,19 +188,22 @@ class BiliClient(
             if (e is BiliException) throw e
             throw BiliException(-1, "网络连接失败，请检查网络后重试")
         }
-        response.use { response ->
+        response.use { res ->
             if (overrideCookieHeader == null) {
-                captureCookies(response)
+                captureCookies(res)
             }
-            if (!response.isSuccessful) {
-                throw BiliException(-1, "HTTP ${response.code}")
+            if (!res.isSuccessful) {
+                throw BiliException(-1, "HTTP ${res.code}")
             }
-            val text = response.body?.string().orEmpty()
+            val text = res.body?.string().orEmpty()
             val root = runCatching { Json.parseToJsonElement(text) }.getOrNull()
                 ?: throw BiliException(-1, "B 站返回了无法解析的数据")
             val obj = root as? JsonObject
                 ?: throw BiliException(-1, "B 站返回了非预期数据")
             val code = obj["code"].asIntOrNull() ?: 0
+            if (code == -101) {
+                throw NotLoggedInException(obj["message"].asStringOrNull() ?: "账号未登录")
+            }
             if (code != 0) {
                 throw BiliException(
                     code,
@@ -171,7 +211,34 @@ class BiliClient(
                     obj["data"],
                 )
             }
-            obj["data"] ?: JsonNull
+            return obj["data"] ?: JsonNull
+        }
+    }
+
+    private fun csrfToken(): String {
+        val token = synchronized(lock) { cookies["bili_jct"].orEmpty().trim() }
+        if (token.isEmpty()) {
+            throw NotLoggedInException("缺少登录凭据（bili_jct），请重新登录")
+        }
+        return token
+    }
+
+    private suspend fun requestDataWbi(
+        url: String,
+        params: Map<String, String>,
+        needLogin: Boolean = false,
+    ): JsonElement {
+        val (img, sub) = wbiKeys()
+        if (img.isEmpty() || sub.isEmpty()) throw BiliException(-1, "WBI 密钥不可用")
+        val query = Wbi.signQuery(params, img, sub)
+        return try {
+            requestDataEncodedQuery(url, query, needLogin = needLogin)
+        } catch (e: BiliException) {
+            if (e.code !in listOf(-403, -352, -412)) throw e
+            val (freshImg, freshSub) = wbiKeys(force = true)
+            if (freshImg.isEmpty() || freshSub.isEmpty()) throw e
+            val freshQuery = Wbi.signQuery(params, freshImg, freshSub)
+            requestDataEncodedQuery(url, freshQuery, needLogin = needLogin)
         }
     }
 
@@ -251,6 +318,7 @@ class BiliClient(
                 cookies.clear()
                 cookies.putAll(cleaned)
                 current = updated
+                wbiCache = null
             }
             sessionSink.save(updated)
             updated.public()
@@ -260,6 +328,7 @@ class BiliClient(
         synchronized(lock) {
             cookies.clear()
             current = SessionData()
+            wbiCache = null
         }
         sessionSink.clear()
     }
@@ -384,6 +453,8 @@ class BiliClient(
                 duration = media["duration"].asIntOrNull() ?: 0,
                 ctime = media["ctime"].asLongOrNull() ?: 0L,
                 intro = (media["intro"].asStringOrNull().orEmpty()).take(200),
+                aid = media["id"].asLongOrNull() ?: 0L,
+                mediaType = media["type"].asIntOrNull() ?: 2,
             )
         }
         val total = data["info"].asObjectOrNull()
@@ -394,6 +465,137 @@ class BiliClient(
             hasMore = data["has_more"].asBooleanOrNull() == true,
             total = total,
         )
+    }
+
+    // ---------------------------------------------------------------- 搜索与收藏编辑
+
+    suspend fun searchVideos(
+        keyword: String,
+        page: Int = 1,
+        size: Int = 20,
+    ): SearchPage {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return SearchPage()
+        ensureBuvid()
+        val curPage = page.coerceAtLeast(1)
+        val pageSize = size.coerceIn(1, 50)
+        val data = requestDataWbi(
+            "$apiBase/x/web-interface/wbi/search/type",
+            mapOf(
+                "search_type" to "video",
+                "keyword" to kw,
+                "page" to curPage.toString(),
+                "page_size" to pageSize.toString(),
+            ),
+        ).asObjectOrNull() ?: return SearchPage()
+        val results = data["result"].asArrayOrNull() ?: JsonArray(emptyList())
+        val items = results.mapNotNull { element ->
+            val m = element.asObjectOrNull() ?: return@mapNotNull null
+            val bvid = m["bvid"].asStringOrNull().orEmpty().trim()
+            val aid = m["aid"].asLongOrNull() ?: m["id"].asLongOrNull() ?: 0L
+            if (bvid.isEmpty() || aid <= 0L) return@mapNotNull null
+            TrackItem(
+                bvid = bvid,
+                title = cleanBiliHtml(m["title"].asStringOrNull().orEmpty()),
+                cover = httpsUrl(m["pic"].asStringOrNull().orEmpty()),
+                upper = m["author"].asStringOrNull().orEmpty(),
+                duration = parseDurationSeconds(m["duration"].asStringOrNull().orEmpty()),
+                intro = cleanBiliHtml(m["description"].asStringOrNull().orEmpty()).take(200),
+                ctime = m["pubdate"].asLongOrNull() ?: 0L,
+                aid = aid,
+                mediaType = 2,
+            )
+        }
+        val numPages = data["numPages"].asIntOrNull() ?: 0
+        val total = data["numResults"].asIntOrNull() ?: 0
+        val pageNum = data["page"].asIntOrNull() ?: curPage
+        return SearchPage(
+            items = items,
+            page = pageNum,
+            numPages = numPages,
+            total = total,
+            hasMore = pageNum < numPages && items.isNotEmpty(),
+        )
+    }
+
+    suspend fun resolveAid(bvid: String): Long {
+        val data = requestData(
+            "$apiBase/x/web-interface/view",
+            mapOf("bvid" to bvid.trim()),
+        ).asObjectOrNull()
+        val aid = data?.get("aid").asLongOrNull() ?: 0L
+        if (aid <= 0L) throw BiliException(-404, "找不到该视频信息")
+        return aid
+    }
+
+    suspend fun foldersForVideo(aid: Long, mediaType: Int = 2): List<Folder> {
+        if (session.mid <= 0L) refreshProfile()
+        val mid = session.mid
+        val data = requestData(
+            "$apiBase/x/v3/fav/folder/created/list-all",
+            mapOf(
+                "up_mid" to mid.toString(),
+                "rid" to aid.toString(),
+                "type" to mediaType.toString(),
+                "web_location" to "333.1387",
+            ),
+            needLogin = true,
+        ).asObjectOrNull()
+        val list = data?.get("list").asArrayOrNull() ?: return emptyList()
+        return list.mapNotNull { element ->
+            val folder = element.asObjectOrNull() ?: return@mapNotNull null
+            Folder(
+                id = folder["id"].asLongOrNull() ?: 0L,
+                title = folder["title"].asStringOrNull() ?: "未命名收藏夹",
+                count = folder["media_count"].asIntOrNull() ?: 0,
+                favState = folder["fav_state"].asIntOrNull() ?: 0,
+            )
+        }
+    }
+
+    suspend fun dealFavResource(
+        aid: Long,
+        addFolderIds: List<Long>,
+        delFolderIds: List<Long>,
+        mediaType: Int = 2,
+    ) {
+        val addStr = addFolderIds.filter { it > 0L }.distinct().joinToString(",")
+        val delStr = delFolderIds.filter { it > 0L }.distinct().joinToString(",")
+        postFormData(
+            "$apiBase/x/v3/fav/resource/deal",
+            mapOf(
+                "rid" to aid.toString(),
+                "type" to mediaType.toString(),
+                "add_media_ids" to addStr,
+                "del_media_ids" to delStr,
+                "platform" to "web",
+                "csrf" to csrfToken(),
+            ),
+            needLogin = true,
+        )
+    }
+
+    suspend fun batchDelFavResources(
+        mediaId: Long,
+        resources: List<Pair<Long, Int>>,
+    ): Int {
+        if (resources.isEmpty()) return 0
+        val csrf = csrfToken()
+        var removed = 0
+        for (chunk in resources.chunked(20)) {
+            postFormData(
+                "$apiBase/x/v3/fav/resource/batch-del",
+                mapOf(
+                    "resources" to chunk.joinToString(",") { (aid, type) -> "$aid:$type" },
+                    "media_id" to mediaId.toString(),
+                    "platform" to "web",
+                    "csrf" to csrf,
+                ),
+                needLogin = true,
+            )
+            removed += chunk.size
+        }
+        return removed
     }
 
     // ---------------------------------------------------------------- 取流
@@ -425,10 +627,7 @@ class BiliClient(
             "try_look" to "1",
         )
         return try {
-            val (img, sub) = wbiKeys()
-            if (img.isEmpty() || sub.isEmpty()) throw BiliException(-1, "WBI 密钥不可用")
-            val signed = Wbi.sign(params, img, sub)
-            requestData("$apiBase/x/player/wbi/playurl", signed).asObjectOrNull()
+            requestDataWbi("$apiBase/x/player/wbi/playurl", params).asObjectOrNull()
                 ?: JsonObject(emptyMap())
         } catch (e: IOException) {
             requestData("$apiBase/x/player/playurl", params).asObjectOrNull()
@@ -436,15 +635,34 @@ class BiliClient(
         }
     }
 
-    private suspend fun wbiKeys(): Pair<String, String> {
-        val data = requestData("$apiBase/x/web-interface/nav").asObjectOrNull()
-            ?: return "" to ""
-        val wbi = data["wbi_img"].asObjectOrNull() ?: return "" to ""
-        val img = wbi["img_url"].asStringOrNull().orEmpty()
-            .substringAfterLast('/').substringBefore('.')
-        val sub = wbi["sub_url"].asStringOrNull().orEmpty()
-            .substringAfterLast('/').substringBefore('.')
-        return img to sub
+    private suspend fun wbiKeys(force: Boolean = false): Pair<String, String> {
+        val now = System.currentTimeMillis()
+        if (!force) {
+            synchronized(lock) { wbiCache }?.takeIf { it.third > now }?.let {
+                return it.first to it.second
+            }
+        }
+        return wbiMutex.withLock {
+            val freshNow = System.currentTimeMillis()
+            if (!force) {
+                synchronized(lock) { wbiCache }?.takeIf { it.third > freshNow }?.let {
+                    return@withLock it.first to it.second
+                }
+            }
+            val data = requestData("$apiBase/x/web-interface/nav").asObjectOrNull()
+                ?: return@withLock "" to ""
+            val wbi = data["wbi_img"].asObjectOrNull() ?: return@withLock "" to ""
+            val img = wbi["img_url"].asStringOrNull().orEmpty()
+                .substringAfterLast('/').substringBefore('.')
+            val sub = wbi["sub_url"].asStringOrNull().orEmpty()
+                .substringAfterLast('/').substringBefore('.')
+            if (img.isNotEmpty() && sub.isNotEmpty()) {
+                synchronized(lock) {
+                    wbiCache = Triple(img, sub, System.currentTimeMillis() + WBI_TTL_MS)
+                }
+            }
+            img to sub
+        }
     }
 
     /** 部分接口要求 buvid3/buvid4，缺了就补一个。 */
@@ -555,6 +773,9 @@ class BiliClient(
     companion object {
         const val API = "https://api.bilibili.com"
         const val PASSPORT = "https://passport.bilibili.com"
+        private const val WBI_TTL_MS = 30 * 60 * 1000L
+        private val HTML_TAG_REGEX = Regex("<[^>]+>")
+        private val HTML_NUM_ENTITY_REGEX = Regex("&#(x?[0-9a-fA-F]+);")
         const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -573,6 +794,50 @@ class BiliClient(
             url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
             url.startsWith("//") -> "https:$url"
             else -> url
+        }
+
+        /** 清理搜索结果标题/简介中的 `<em class="keyword">` 与 HTML 实体。 */
+        fun cleanBiliHtml(raw: String): String {
+            if (raw.isEmpty()) return ""
+            val stripped = HTML_TAG_REGEX.replace(raw, "")
+            val decoded = HTML_NUM_ENTITY_REGEX.replace(stripped) { match ->
+                val token = match.groupValues[1]
+                val code = if (token.startsWith("x", ignoreCase = true)) {
+                    token.drop(1).toIntOrNull(16)
+                } else {
+                    token.toIntOrNull(10)
+                }
+                if (code != null && code in 1..0x10FFFF) {
+                    String(Character.toChars(code))
+                } else {
+                    match.value
+                }
+            }
+            return decoded
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&nbsp;", " ")
+                .trim()
+        }
+
+        /** 解析搜索接口返回的时长（整数秒，或 `M:SS` / `H:MM:SS`）。 */
+        fun parseDurationSeconds(raw: String): Int {
+            val text = raw.trim()
+            if (text.isEmpty()) return 0
+            text.toIntOrNull()?.let { return it.coerceAtLeast(0) }
+            if (':' in text) {
+                var total = 0
+                for (part in text.split(':')) {
+                    val v = part.trim().toIntOrNull() ?: return 0
+                    total = total * 60 + v
+                }
+                return total.coerceAtLeast(0)
+            }
+            return 0
         }
 
         /** 字幕 CDN 白名单后缀。 */

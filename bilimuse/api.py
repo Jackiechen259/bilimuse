@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
+import re
 import time
 import urllib.parse
 from typing import Any
@@ -131,6 +133,47 @@ def _mixin_key(orig: str) -> str:
     return "".join(orig[i] for i in _MIXIN_KEY_TAB)[:32]
 
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def clean_search_title(raw: str) -> str:
+    """去掉搜索结果里的高亮标签并反转义 HTML 实体。"""
+    text = _HTML_TAG_RE.sub("", str(raw or ""))
+    return html.unescape(text).strip()
+
+
+def parse_duration_seconds(raw: Any) -> int:
+    """解析搜索接口返回的时长（整数秒，或 ``M:SS`` / ``H:MM:SS``）。"""
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, (int, float)):
+        return max(0, int(raw))
+    text = str(raw or "").strip()
+    if not text:
+        return 0
+    if text.isdigit():
+        return int(text)
+    if ":" in text:
+        total = 0
+        for part in text.split(":"):
+            if not part.strip().isdigit():
+                return 0
+            total = total * 60 + int(part.strip())
+        return total
+    return 0
+
+
+def _normalize_cover(url: Any) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("//"):
+        return f"https:{raw}"
+    if raw.startswith("http://"):
+        return f"https://{raw[7:]}"
+    return raw
+
+
 class BiliClient:
     """一个实例对应一份登录态；http 连接池在进程内复用。"""
 
@@ -186,6 +229,42 @@ class BiliClient:
         if not isinstance(body, dict):
             raise BiliError(-1, "B 站返回了无效的响应格式")
         code = int(body.get("code", 0))
+        if code == -101:
+            raise NotLoggedIn(str(body.get("message") or "账号未登录"))
+        if code != 0:
+            raise BiliError(code, str(body.get("message", "")), body.get("data"))
+        return body.get("data") or {}
+
+    def _csrf(self) -> str:
+        token = str(
+            self.session.cookies.get("bili_jct")
+            or self.http.cookies.get("bili_jct")
+            or ""
+        ).strip()
+        if not token:
+            raise NotLoggedIn("缺少登录凭据（bili_jct），请重新登录")
+        return token
+
+    async def _post_form(
+        self,
+        url: str,
+        data: dict[str, Any],
+        *,
+        need_login: bool = True,
+    ) -> Any:
+        if need_login and not self.session.logged_in:
+            raise NotLoggedIn()
+        resp = await self.http.post(url, data=data)
+        resp.raise_for_status()
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise BiliError(-1, "B 站返回了无法解析的响应") from exc
+        if not isinstance(body, dict):
+            raise BiliError(-1, "B 站返回了无效的响应格式")
+        code = int(body.get("code", 0))
+        if code == -101:
+            raise NotLoggedIn(str(body.get("message") or "账号未登录"))
         if code != 0:
             raise BiliError(code, str(body.get("message", "")), body.get("data"))
         return body.get("data") or {}
@@ -229,17 +308,49 @@ class BiliClient:
             return self._cache_wbi_from_nav(data)
 
     @staticmethod
+    def _build_wbi_query(params: dict[str, Any], img_key: str, sub_key: str) -> str:
+        mixin = _mixin_key(img_key + sub_key)
+        cleaned = {
+            str(k): "".join(ch for ch in str(v) if ch not in "!'()*")
+            for k, v in params.items()
+        }
+        cleaned["wts"] = str(int(time.time()))
+        pairs = sorted(cleaned.items())
+        # WBI 签名要求空格编成 %20 而非 +，且最终 URL 查询串必须与签名串逐字节一致
+        query = urllib.parse.urlencode(pairs, quote_via=urllib.parse.quote)
+        w_rid = hashlib.md5((query + mixin).encode()).hexdigest()
+        return f"{query}&w_rid={w_rid}"
+
+    @staticmethod
     def _sign_wbi(params: dict[str, Any], img_key: str, sub_key: str) -> dict[str, Any]:
         mixin = _mixin_key(img_key + sub_key)
-        signed = dict(params)
+        signed = {
+            str(k): "".join(ch for ch in str(v) if ch not in "!'()*")
+            for k, v in params.items()
+        }
         signed["wts"] = int(time.time())
         pairs = sorted(signed.items())
-        # B 站要求过滤 !'()* 字符
-        query = urllib.parse.urlencode(
-            [(k, "".join(ch for ch in str(v) if ch not in "!'()*")) for k, v in pairs]
-        )
+        query = urllib.parse.urlencode(pairs, quote_via=urllib.parse.quote)
         signed["w_rid"] = hashlib.md5((query + mixin).encode()).hexdigest()
         return signed
+
+    async def _get_wbi(
+        self,
+        url: str,
+        params: dict[str, Any],
+        *,
+        need_login: bool = False,
+    ) -> dict[str, Any]:
+        img, sub = await self._wbi_keys()
+        signed_query = self._build_wbi_query(params, img, sub)
+        try:
+            return await self._get(f"{url}?{signed_query}", need_login=need_login)
+        except BiliError as exc:
+            if exc.code not in (-403, -352, -412):
+                raise
+            img, sub = await self._wbi_keys(force=True)
+            signed_query = self._build_wbi_query(params, img, sub)
+            return await self._get(f"{url}?{signed_query}", need_login=need_login)
 
     # ---------------------------------------------------------------- 登录
 
@@ -442,6 +553,8 @@ class BiliClient:
         for m in medias:
             items.append(
                 {
+                    "aid": int(m.get("id") or 0),
+                    "media_type": int(m.get("type") or 2),
                     "bvid": str(m.get("bvid") or ""),
                     "title": str(m.get("title") or ""),
                     "cover": str(m.get("cover") or ""),
@@ -459,6 +572,141 @@ class BiliClient:
             if isinstance(data.get("info"), dict)
             else 0,
         }
+
+    # ---------------------------------------------------------------- 搜索与收藏编辑
+
+    async def search_videos(
+        self, keyword: str, page: int = 1, size: int = 20
+    ) -> dict[str, Any]:
+        kw = str(keyword or "").strip()
+        if not kw:
+            return {"items": [], "page": 1, "num_pages": 0, "total": 0, "has_more": False}
+        await self.ensure_buvid()
+        cur_page = max(1, int(page))
+        page_size = max(1, min(int(size), 50))
+        data = await self._get_wbi(
+            f"{API}/x/web-interface/wbi/search/type",
+            {
+                "search_type": "video",
+                "keyword": kw,
+                "page": cur_page,
+                "page_size": page_size,
+            },
+        )
+        raw_results = data.get("result") or []
+        items: list[dict[str, Any]] = []
+        for m in raw_results:
+            if not isinstance(m, dict):
+                continue
+            bvid = str(m.get("bvid") or "").strip()
+            aid = int(m.get("aid") or m.get("id") or 0)
+            if not bvid or aid <= 0:
+                continue
+            raw_play = m.get("play")
+            play = int(raw_play) if isinstance(raw_play, int) or str(raw_play or "").isdigit() else 0
+            items.append(
+                {
+                    "aid": aid,
+                    "bvid": bvid,
+                    "media_type": 2,
+                    "title": clean_search_title(str(m.get("title") or "")),
+                    "cover": _normalize_cover(m.get("pic")),
+                    "upper": str(m.get("author") or ""),
+                    "duration": parse_duration_seconds(m.get("duration")),
+                    "ctime": int(m.get("pubdate") or 0),
+                    "intro": clean_search_title(str(m.get("description") or ""))[:200],
+                    "play": play,
+                }
+            )
+        num_pages = int(data.get("numPages") or 0)
+        num_results = int(data.get("numResults") or 0)
+        page_num = int(data.get("page") or cur_page)
+        return {
+            "items": items,
+            "page": page_num,
+            "num_pages": num_pages,
+            "total": num_results,
+            "has_more": page_num < num_pages and bool(items),
+        }
+
+    async def resolve_aid(self, bvid: str) -> int:
+        data = await self._get(f"{API}/x/web-interface/view", {"bvid": bvid})
+        aid = int(data.get("aid") or 0)
+        if aid <= 0:
+            raise BiliError(-404, "找不到该视频信息")
+        return aid
+
+    async def folders_for_video(
+        self, aid: int, media_type: int = 2
+    ) -> list[dict[str, Any]]:
+        if not self.session.mid:
+            await self.refresh_profile()
+        data = await self._get(
+            f"{API}/x/v3/fav/folder/created/list-all",
+            {
+                "up_mid": self.session.mid,
+                "rid": aid,
+                "type": media_type,
+                "web_location": "333.1387",
+            },
+            need_login=True,
+        )
+        raw = data.get("list") or []
+        out = []
+        for f in raw:
+            out.append(
+                {
+                    "id": int(f.get("id") or 0),
+                    "title": str(f.get("title") or "未命名收藏夹"),
+                    "count": int(f.get("media_count") or 0),
+                    "fav_state": int(f.get("fav_state") or 0),
+                }
+            )
+        return out
+
+    async def deal_fav_resource(
+        self,
+        aid: int,
+        add_media_ids: list[int],
+        del_media_ids: list[int],
+        media_type: int = 2,
+    ) -> dict[str, Any]:
+        form = {
+            "rid": str(aid),
+            "type": str(media_type),
+            "add_media_ids": ",".join(str(int(x)) for x in add_media_ids if int(x) > 0),
+            "del_media_ids": ",".join(str(int(x)) for x in del_media_ids if int(x) > 0),
+            "platform": "web",
+            "csrf": self._csrf(),
+        }
+        res = await self._post_form(
+            f"{API}/x/v3/fav/resource/deal", form, need_login=True
+        )
+        self._folders_cache = None
+        return res if isinstance(res, dict) else {}
+
+    async def batch_del_fav_resources(
+        self, media_id: int, resources: list[tuple[int, int]]
+    ) -> int:
+        if not resources:
+            return 0
+        csrf = self._csrf()
+        removed = 0
+        chunk_size = 20
+        for start in range(0, len(resources), chunk_size):
+            chunk = resources[start : start + chunk_size]
+            form = {
+                "resources": ",".join(f"{int(aid)}:{int(mtype)}" for aid, mtype in chunk),
+                "media_id": str(media_id),
+                "platform": "web",
+                "csrf": csrf,
+            }
+            await self._post_form(
+                f"{API}/x/v3/fav/resource/batch-del", form, need_login=True
+            )
+            removed += len(chunk)
+        self._folders_cache = None
+        return removed
 
     # ---------------------------------------------------------------- 取流
 
@@ -536,10 +784,7 @@ class BiliClient:
             "try_look": 1,
         }
         try:
-            img, sub = await self._wbi_keys()
-            data = await self._get(
-                f"{API}/x/player/wbi/playurl", self._sign_wbi(params, img, sub)
-            )
+            data = await self._get_wbi(f"{API}/x/player/wbi/playurl", params)
         except (BiliError, httpx.HTTPError):
             data = await self._get(f"{API}/x/player/playurl", params)
         return data

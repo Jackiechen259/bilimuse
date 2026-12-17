@@ -22,6 +22,8 @@ DEMO_FOLDERS = [
 
 DEMO_TRACKS = [
     {
+        "aid": 10001,
+        "media_type": 2,
         "bvid": "DEMO0001",
         "title": "夜航星 (Demo)",
         "upper": "BiliMuse",
@@ -34,6 +36,8 @@ DEMO_TRACKS = [
         "root": 220.0,
     },
     {
+        "aid": 10002,
+        "media_type": 2,
         "bvid": "DEMO0002",
         "title": "城市霓虹 (Demo)",
         "upper": "BiliMuse",
@@ -46,6 +50,8 @@ DEMO_TRACKS = [
         "root": 164.81,
     },
     {
+        "aid": 10003,
+        "media_type": 2,
         "bvid": "DEMO0003",
         "title": "海边的信号 (Demo)",
         "upper": "BiliMuse",

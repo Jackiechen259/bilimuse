@@ -30,14 +30,24 @@ class WbiTest {
     @Test
     fun filtersSpecialCharactersAndEncodesChinese() {
         assertEquals("夜 航星", Wbi.filter("夜 航星!()*"))
-        assertEquals("%E5%A4%9C+%E8%88%AA%E6%98%9F", Wbi.encode(Wbi.filter("夜 航星!()*")))
+        assertEquals("%E5%A4%9C%20%E8%88%AA%E6%98%9F", Wbi.encode(Wbi.filter("夜 航星!()*")))
         val signed = Wbi.sign(
             mapOf("keyword" to "夜 航星!()*"),
             imgKey,
             subKey,
             timestamp = 1_700_000_001,
         )
-        assertEquals("93e1c1dfe890916989d425a9688ddf63", signed["w_rid"])
+        assertEquals("0ab9ef2d195a3a42415dad7647bd5dad", signed["w_rid"])
+        val query = Wbi.signQuery(
+            mapOf("keyword" to "夜 航星!()*"),
+            imgKey,
+            subKey,
+            timestamp = 1_700_000_001,
+        )
+        assertEquals(
+            "keyword=%E5%A4%9C%20%E8%88%AA%E6%98%9F&wts=1700000001&w_rid=0ab9ef2d195a3a42415dad7647bd5dad",
+            query,
+        )
     }
 
     @Test

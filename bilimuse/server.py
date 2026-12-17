@@ -127,6 +127,7 @@ class State:
     demo_mode: bool = False
     demo_files: dict[str, Path] = field(default_factory=dict)
     demo_bvid_to_idx: dict[str, int] = field(default_factory=dict)
+    demo_folder_bvids: list[str] | None = None
     # 桌面壳模式：只有边车带 --desktop 时，才允许通过官方登录窗口换 cookie
     desktop_shell: bool = False
     desktop_token: str = ""

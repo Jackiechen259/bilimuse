@@ -26,6 +26,7 @@ data class DemoTrack(
     val intro: String,
     val file: String,
     val root: Double,
+    val aid: Long = 0L,
 )
 
 /**
@@ -284,6 +285,7 @@ object DemoData {
             intro = "多线程加载演示：45 秒合成的琶音音轨",
             file = "night_flight.wav",
             root = 220.0,
+            aid = 10001L,
         ),
         DemoTrack(
             bvid = "DEMO0002",
@@ -293,6 +295,7 @@ object DemoData {
             intro = "低频铺底 + 和弦，用于测试进度条拖动（Range 请求）",
             file = "neon_city.wav",
             root = 164.81,
+            aid = 10002L,
         ),
         DemoTrack(
             bvid = "DEMO0003",
@@ -302,6 +305,7 @@ object DemoData {
             intro = "缓慢的环境音，测试连续播放",
             file = "sea_signal.wav",
             root = 196.0,
+            aid = 10003L,
         ),
     )
 
@@ -313,6 +317,8 @@ object DemoData {
             upper = it.upper,
             duration = it.duration,
             intro = it.intro,
+            aid = it.aid,
+            mediaType = 2,
         )
     }
 }

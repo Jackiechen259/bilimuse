@@ -129,6 +129,27 @@ export const state = {
   lyricsUserScrolled: false, // 用户手动滚动后暂停自动跟随
   lyricsActive: -1,          // 当前高亮行索引
   lyricsPrefs: { offset: 0, pinSource: null, pinId: null }, // 当前曲目的歌词偏好
+  // 视图模式（收藏夹 / B 站全站搜索）、收藏夹编辑与收藏夹选择器
+  viewMode: 'folder',
+  editMode: false,
+  selectedBvids: new Set(),
+  biliSearchQuery: '',
+  biliSearchTracks: [],
+  biliSearchPage: 0,
+  biliSearchTotal: 0,
+  biliSearchHasMore: false,
+  biliSearchLoading: false,
+  biliSearchError: '',
+  biliSearchToken: 0,
+  favPicker: {
+    track: null,
+    aid: 0,
+    folders: [],
+    initialIds: new Set(),
+    selectedIds: new Set(),
+    loading: false,
+    saving: false,
+  },
 };
 
 export function persistPreferences() {

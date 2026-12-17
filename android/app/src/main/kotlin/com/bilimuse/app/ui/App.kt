@@ -5,7 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -54,6 +56,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
     val library by viewModel.library.collectAsStateWithLifecycle()
+    val biliSearch by viewModel.biliSearch.collectAsStateWithLifecycle()
+    val favPicker by viewModel.favPicker.collectAsStateWithLifecycle()
     val player by viewModel.playerState.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val shufflePool by viewModel.shufflePool.collectAsStateWithLifecycle()
@@ -71,6 +75,7 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
     var webLoginPassword by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showFavorites by rememberSaveable { mutableStateOf(false) }
+    var showBiliSearch by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var showUpdate by rememberSaveable { mutableStateOf(false) }
     var pendingInstallPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -211,25 +216,51 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                     }
                 },
             ) { innerPadding ->
-                LibraryScreen(
-                    state = library,
-                    player = player,
-                    onFolderClick = { viewModel.selectFolder(it.id, it.title) },
-                    onSearchChange = viewModel::onSearchChange,
-                    onPlay = viewModel::play,
-                    onTogglePlay = viewModel::togglePlay,
-                    onAccountClick = {
-                        if (!library.user.loggedIn && !library.demo) showLogin = true
-                        else showSettings = true
+                AnimatedContent(
+                    targetState = showBiliSearch,
+                    transitionSpec = {
+                        fadeIn(motion.tween(MotionTokens.Fast)) togetherWith
+                            fadeOut(motion.tween(MotionTokens.Fast))
                     },
-                    onSettingsClick = { showSettings = true },
-                    onManageFolders = { showFavorites = true },
-                    onLoginClick = { showLogin = true },
-                    onDemoClick = { viewModel.enterDemo() },
-                    onRetry = viewModel::retry,
-                    onLoadMore = viewModel::loadMore,
+                    label = "root-bili-search",
                     modifier = Modifier.padding(innerPadding),
-                )
+                ) { searching ->
+                    if (searching) {
+                        BiliSearchScreen(
+                            state = biliSearch,
+                            player = player,
+                            onQueryChange = viewModel::updateBiliSearchQuery,
+                            onSubmit = { viewModel.submitBiliSearch() },
+                            onClear = viewModel::clearBiliSearch,
+                            onLoadMore = viewModel::loadMoreBiliSearch,
+                            onPlay = viewModel::playSearchResult,
+                            onTogglePlay = viewModel::togglePlay,
+                            onAddToFavorites = viewModel::openFavPicker,
+                            onBack = { showBiliSearch = false },
+                        )
+                    } else {
+                        LibraryScreen(
+                            state = library,
+                            player = player,
+                            onFolderClick = { viewModel.selectFolder(it.id, it.title) },
+                            onSearchChange = viewModel::onSearchChange,
+                            onPlay = viewModel::play,
+                            onTogglePlay = viewModel::togglePlay,
+                            onAccountClick = {
+                                if (!library.user.loggedIn && !library.demo) showLogin = true
+                                else showSettings = true
+                            },
+                            onSettingsClick = { showSettings = true },
+                            onManageFolders = { showFavorites = true },
+                            onLoginClick = { showLogin = true },
+                            onDemoClick = { viewModel.enterDemo() },
+                            onRetry = viewModel::retry,
+                            onLoadMore = viewModel::loadMore,
+                            onOpenBiliSearch = { showBiliSearch = true },
+                            onRemoveTracks = viewModel::removeFromCurrentFolder,
+                        )
+                    }
+                }
             }
         }
 
@@ -400,6 +431,15 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                 showSettings = false
                 showUpdate = true
             },
+        )
+    }
+
+    if (favPicker.track != null) {
+        FavPickerSheet(
+            state = favPicker,
+            onToggleFolder = viewModel::toggleFavPickerFolder,
+            onSave = viewModel::saveFavPicker,
+            onDismiss = viewModel::dismissFavPicker,
         )
     }
 

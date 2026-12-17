@@ -48,6 +48,16 @@ data class TrackItem(
     val duration: Int = 0,
     val intro: String = "",
     val ctime: Long = 0L,
+    val aid: Long = 0L,
+    val mediaType: Int = 2,
+)
+
+data class SearchPage(
+    val items: List<TrackItem> = emptyList(),
+    val page: Int = 1,
+    val numPages: Int = 0,
+    val total: Int = 0,
+    val hasMore: Boolean = false,
 )
 
 data class FolderPage(

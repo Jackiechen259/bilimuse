@@ -95,7 +95,18 @@ let settingsReturnFocus = null;
 /* ------------------------------------------------------------------ 随机池 */
 
 function currentView() {
+  if (state.viewMode === 'bili-search') {
+    return { folderId: 'bili-search', keyword: state.biliSearchQuery || '' };
+  }
   return { folderId: state.folderId, keyword: state.keyword || '' };
+}
+
+function activeTracks() {
+  return state.viewMode === 'bili-search' ? state.biliSearchTracks : state.tracks;
+}
+
+function isBiliSearchSource(source) {
+  return Boolean(source && source.folderId === 'bili-search');
 }
 
 function viewKey(source) {
@@ -266,18 +277,29 @@ function startTrack(track, visibleIndex, source) {
   const requestId = ++state.playRequest;
   playTrackNow(track);
 
+  const viewItems = isBiliSearchSource(source) ? state.biliSearchTracks : state.tracks;
+
   if (!state.shuffle) {
     state.queueShuffled = false;
-    state.queue = state.tracks.slice();
+    state.queue = viewItems.slice();
     state.queuePos = visibleIndex;
     state.queueKey = state.playSourceKey;
     updateShuffleUi();
     return;
   }
 
+  if (isBiliSearchSource(source)) {
+    applyShuffleQueue(
+      source,
+      { items: viewItems.filter((t) => t && t.bvid), total: viewItems.length },
+      track.bvid,
+    );
+    return;
+  }
+
   // 整夹还没加载好时，先退回当前列表顺序；加载完成后再替换成整夹随机队列。
   state.queueShuffled = false;
-  state.queue = state.tracks.slice();
+  state.queue = viewItems.slice();
   state.queuePos = visibleIndex;
   state.queueKey = state.playSourceKey;
 
@@ -332,6 +354,11 @@ async function toggleShuffle() {
 
   const source = state.queueSource || currentView();
   if (!source || source.folderId === null) return;
+  if (isBiliSearchSource(source)) {
+    const items = (state.biliSearchTracks || []).filter((t) => t && t.bvid);
+    if (items.length) applyShuffleQueue(source, { items, total: items.length }, activeTrack.bvid);
+    return;
+  }
   const requestId = state.playRequest;
   const entry = await ensureShuffleQueue(source);
   if (!entry || !state.shuffle || requestId !== state.playRequest) return;
@@ -414,6 +441,7 @@ function updateFolderCount() {
 function clearFolderSelection(message) {
   triggerSearchLoad.cancel();
   resetCoverPrefetch();
+  setEditMode(false, { render: false });
   state.folderId = null;
   state.tracks = [];
   state.index = -1;
@@ -426,9 +454,12 @@ function clearFolderSelection(message) {
   state.tracksError = '';
   $('search').value = '';
   syncSearchClearState();
-  swapText($('folder-title'), '选择一个收藏夹');
-  $('folder-meta').textContent = message;
-  renderTracks();
+  if (state.viewMode !== 'bili-search') {
+    swapText($('folder-title'), '选择一个收藏夹');
+    $('folder-meta').textContent = message;
+    renderTracks();
+  }
+  syncViewModeUi();
 }
 
 function renderFolders() {
@@ -490,9 +521,11 @@ function renderFolders() {
   const currentVisible = visible.some((folder) => folder.id === state.folderId);
   if (currentVisible) {
     highlightFolder(state.folderId);
-  } else {
+  } else if (state.viewMode !== 'bili-search') {
     const first = visible[0];
     selectFolder(first.id, first.title);
+  } else {
+    highlightFolder(null);
   }
 }
 
@@ -520,14 +553,79 @@ async function loadFolders() {
 }
 
 function highlightFolder(id) {
+  const isSearch = state.viewMode === 'bili-search';
   document.querySelectorAll('.folder').forEach((el) => {
-    el.classList.toggle('active', el.dataset.id === String(id));
+    el.classList.toggle('active', !isSearch && el.dataset.id === String(id));
   });
+  const nav = $('nav-bili-search');
+  if (nav) nav.classList.toggle('active', isSearch);
+}
+
+function syncViewModeUi() {
+  const isSearch = state.viewMode === 'bili-search';
+  const nav = $('nav-bili-search');
+  if (nav) nav.classList.toggle('active', isSearch);
+  const mobileBtn = $('mobile-bili-search');
+  if (mobileBtn) mobileBtn.textContent = isSearch ? '返回收藏夹' : '全站搜索';
+  const eyebrow = $('view-eyebrow');
+  if (eyebrow) eyebrow.textContent = isSearch ? 'Search · B 站全站搜索' : 'Library · 音乐库';
+  const searchWrap = $('folder-search-wrap');
+  if (searchWrap) searchWrap.classList.toggle('hidden', isSearch);
+  const searchBar = $('bili-search-bar');
+  if (searchBar) searchBar.classList.toggle('hidden', !isSearch);
+  const editBtn = $('folder-edit-btn');
+  const canEdit = !isSearch && state.folderId !== null && state.tracks.length > 0;
+  if (editBtn) {
+    editBtn.classList.toggle('hidden', !canEdit);
+    editBtn.classList.toggle('is-active', canEdit && state.editMode);
+    editBtn.setAttribute('aria-pressed', String(canEdit && state.editMode));
+    editBtn.textContent = state.editMode ? '完成' : '编辑';
+  }
+  const editBar = $('edit-bar');
+  if (editBar) editBar.classList.toggle('hidden', isSearch || !state.editMode);
+  const tracksEl = $('tracks');
+  if (tracksEl) tracksEl.classList.toggle('is-editing', !isSearch && state.editMode);
+}
+
+function biliSearchMetaText() {
+  if (state.biliSearchLoading && !state.biliSearchTracks.length) {
+    return `正在搜索“${state.biliSearchQuery}”…`;
+  }
+  if (state.biliSearchError && !state.biliSearchTracks.length) {
+    return state.biliSearchError;
+  }
+  if (!state.biliSearchQuery) {
+    return '输入关键词搜索 B 站视频，可直接试听或添加到收藏夹';
+  }
+  const loaded = state.biliSearchTracks.length;
+  if (!loaded) return `没有找到“${state.biliSearchQuery}”的相关视频`;
+  return state.biliSearchHasMore
+    ? `搜索“${state.biliSearchQuery}” · 已加载 ${loaded} / ${state.biliSearchTotal || '?'} 条`
+    : `搜索“${state.biliSearchQuery}” · 共 ${state.biliSearchTotal || loaded} 条结果`;
+}
+
+function openBiliSearchView() {
+  setEditMode(false, { render: false });
+  state.viewMode = 'bili-search';
+  highlightFolder(null);
+  syncViewModeUi();
+  swapText($('folder-title'), '全站搜索');
+  $('folder-meta').textContent = biliSearchMetaText();
+  const input = $('bili-search-input');
+  if (input) {
+    input.value = state.biliSearchQuery || '';
+    syncBiliSearchClearState();
+  }
+  renderTracks();
+  if (input) input.focus();
 }
 
 async function selectFolder(id, title) {
   triggerSearchLoad.cancel();
+  setEditMode(false, { render: false });
+  state.viewMode = 'folder';
   state.folderId = id;
+  syncViewModeUi();
   highlightFolder(id);
   $('search').value = '';
   syncSearchClearState();
@@ -579,8 +677,10 @@ async function loadTracks(title, keyword = '') {
     state.index = state.current
       ? state.tracks.findIndex((t) => t.bvid === state.current.bvid)
       : -1;
+    if (state.viewMode !== 'folder') return;
     swapText($('folder-title'), data.title || title || '收藏夹');
     updateFolderMeta();
+    syncViewModeUi();
     renderTracks();
     $('tracks').scrollTop = 0;
     fillTrackViewport();
@@ -594,7 +694,9 @@ async function loadTracks(title, keyword = '') {
     state.tracks = [];
     state.tracksHasMore = false;
     state.index = -1;
+    if (state.viewMode !== 'folder') return;
     $('folder-meta').textContent = err.message;
+    syncViewModeUi();
     if (err.status === 401) openLogin();
     renderTracks();
   }
@@ -603,7 +705,14 @@ async function loadTracks(title, keyword = '') {
 /** 窗口很高、一页填不满时继续往后加载，直到出现滚动条或没有下一页。 */
 function fillTrackViewport() {
   const box = $('tracks');
-  if (!box || !state.tracksHasMore || state.tracksLoading) return;
+  if (!box) return;
+  if (state.viewMode === 'bili-search') {
+    if (state.biliSearchHasMore && !state.biliSearchLoading && box.scrollHeight <= box.clientHeight + 8) {
+      loadMoreBiliSearch();
+    }
+    return;
+  }
+  if (!state.tracksHasMore || state.tracksLoading) return;
   if (box.scrollHeight <= box.clientHeight + 8) loadMoreTracks();
 }
 
@@ -661,12 +770,12 @@ async function loadMoreTracks() {
   }
 }
 
-function createTrackRow(track, i, enterIndex = -1) {
+function createTrackRow(track, i, enterIndex = -1, mode = 'folder') {
   const row = document.createElement('div');
   row.className = 'track';
   row.tabIndex = 0;
   row.setAttribute('role', 'button');
-  row.setAttribute('aria-label', `${track.title || '未知曲目'} · ${track.upper || 'B 站收藏夹'}`);
+  row.setAttribute('aria-label', `${track.title || '未知曲目'} · ${track.upper || 'B 站视频'}`);
   row.dataset.index = String(i);
   row.dataset.bvid = track.bvid;
   const isCurrent = Boolean(state.current && state.current.bvid === track.bvid);
@@ -674,6 +783,8 @@ function createTrackRow(track, i, enterIndex = -1) {
     row.classList.add('active');
     row.classList.toggle('is-playing', !$('audio').paused);
   }
+  const isSelected = mode === 'folder' && state.editMode && state.selectedBvids.has(track.bvid);
+  if (isSelected) row.classList.add('is-selected');
   if (enterIndex >= 0 && motionAllowed()) {
     row.classList.add('is-entering');
     row.style.setProperty('--enter-i', String(Math.min(enterIndex, 12)));
@@ -686,6 +797,12 @@ function createTrackRow(track, i, enterIndex = -1) {
 
   const idx = document.createElement('div');
   idx.className = 'idx';
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'track-check idx-check';
+  check.checked = isSelected;
+  check.tabIndex = -1;
+  check.setAttribute('aria-label', `选择 ${track.title || track.bvid}`);
   const idxNum = document.createElement('span');
   idxNum.className = 'idx-num';
   idxNum.textContent = String(i + 1).padStart(2, '0');
@@ -699,7 +816,7 @@ function createTrackRow(track, i, enterIndex = -1) {
   idxEq.className = 'idx-eq';
   idxEq.setAttribute('aria-hidden', 'true');
   idxEq.innerHTML = '<i></i><i></i><i></i>';
-  idx.append(idxNum, idxPlay, idxEq);
+  idx.append(check, idxNum, idxPlay, idxEq);
 
   const cell = document.createElement('div');
   cell.className = 'title-cell';
@@ -712,7 +829,7 @@ function createTrackRow(track, i, enterIndex = -1) {
   line.textContent = track.title;
   const sub = document.createElement('div');
   sub.className = 'sub';
-  sub.textContent = track.upper || 'B 站收藏夹';
+  sub.textContent = track.upper || 'B 站视频';
   text.append(line, sub);
   cell.append(cover, text);
 
@@ -720,15 +837,41 @@ function createTrackRow(track, i, enterIndex = -1) {
   dur.className = 'dur';
   dur.textContent = fmtTime(track.duration);
 
-  row.append(idx, cell, dur);
+  const act = document.createElement('div');
+  act.className = 'track-act';
+  if (mode === 'search') {
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = 'track-action-btn is-fav';
+    favBtn.textContent = '+ 收藏';
+    favBtn.title = '添加到收藏夹';
+    favBtn.setAttribute('aria-label', `将 ${track.title || track.bvid} 添加到收藏夹`);
+    act.appendChild(favBtn);
+  } else {
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'track-action-btn is-remove';
+    delBtn.title = '从当前收藏夹移除';
+    delBtn.setAttribute('aria-label', `从当前收藏夹移除 ${track.title || track.bvid}`);
+    delBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.8h5V7M8 7l.7 12.2h6.6L16 7" /></svg>';
+    act.appendChild(delBtn);
+  }
+
+  row.append(idx, cell, dur, act);
   return row;
 }
 
 function activateTrackRow(row) {
   const idx = Number(row.dataset.index);
-  if (!Number.isInteger(idx) || idx < 0 || idx >= state.tracks.length) return;
-  const track = state.tracks[idx];
+  const list = activeTracks();
+  if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
+  const track = list[idx];
   if (!track) return;
+  if (state.viewMode === 'folder' && state.editMode) {
+    toggleTrackSelected(track.bvid, row);
+    return;
+  }
   if (state.current && state.current.bvid === track.bvid && !state.npError) {
     togglePlay();
     return;
@@ -740,8 +883,18 @@ function activateTrackRow(row) {
 function renderTracks() {
   const box = $('tracks');
   box.innerHTML = '';
-  $('empty').classList.toggle('hidden', state.tracks.length > 0);
-  if (!state.tracks.length) {
+  const isSearch = state.viewMode === 'bili-search';
+  const items = activeTracks();
+  syncViewModeUi();
+  $('empty').classList.toggle('hidden', items.length > 0);
+  if (!items.length) {
+    if (isSearch) {
+      $('empty-text').textContent = state.biliSearchLoading
+        ? '正在搜索…'
+        : (state.biliSearchQuery ? `没有找到“${state.biliSearchQuery}”` : '输入关键词搜索 B 站视频');
+      $('empty-manage').classList.add('hidden');
+      return;
+    }
     const allHidden = state.folders.length > 0 && visibleFolders().length === 0;
     $('empty-text').textContent = allHidden
       ? '所有收藏夹已隐藏'
@@ -750,21 +903,24 @@ function renderTracks() {
     return;
   }
   const frag = document.createDocumentFragment();
-  state.tracks.forEach((track, i) => frag.appendChild(createTrackRow(track, i, i)));
+  const mode = isSearch ? 'search' : 'folder';
+  items.forEach((track, i) => frag.appendChild(createTrackRow(track, i, i, mode)));
   box.appendChild(frag);
   renderTracksFooter();
+  if (!isSearch && state.editMode) syncEditBar();
 }
 
 /** 只追加新行，不重建整张列表：否则每次翻页都会跳回顶部。 */
-function appendTracks(items) {
+function appendTracks(items, mode = 'folder') {
   if (!items.length) return;
   const box = $('tracks');
   const footer = $('tracks-footer');
-  const start = state.tracks.length;
+  const target = mode === 'search' ? state.biliSearchTracks : state.tracks;
+  const start = target.length;
   const frag = document.createDocumentFragment();
   items.forEach((track, k) => {
-    state.tracks.push(track);
-    frag.appendChild(createTrackRow(track, start + k, k));
+    target.push(track);
+    frag.appendChild(createTrackRow(track, start + k, k, mode));
   });
   if (!state.queueShuffled && state.queueKey === viewKey(currentView())) {
     state.queue.push(...items);
@@ -773,15 +929,18 @@ function appendTracks(items) {
   else box.appendChild(frag);
   // 第一页全是被过滤的失效稿件时列表可能先显示空状态，补到内容后要收起来
   $('empty').classList.add('hidden');
+  if (mode === 'folder' && state.editMode) syncEditBar();
   if (npOpen()) npRenderQueue();
-  scheduleCoverPrefetch();
+  if (mode === 'folder') scheduleCoverPrefetch();
 }
 
 function renderTracksFooter() {
   const box = $('tracks');
   if (!box) return;
+  const isSearch = state.viewMode === 'bili-search';
+  const items = activeTracks();
   let footer = $('tracks-footer');
-  if (!state.tracks.length) {
+  if (!items.length) {
     if (footer) footer.remove();
     return;
   }
@@ -792,9 +951,14 @@ function renderTracksFooter() {
   }
   if (footer.parentNode !== box) box.appendChild(footer);
   footer.innerHTML = '';
-  const noun = state.keyword ? '条结果' : '个视频';
 
-  if (state.tracksLoading) {
+  const loading = isSearch ? state.biliSearchLoading : state.tracksLoading;
+  const errText = isSearch ? state.biliSearchError : state.tracksError;
+  const hasMore = isSearch ? state.biliSearchHasMore : state.tracksHasMore;
+  const loadMoreFn = isSearch ? loadMoreBiliSearch : loadMoreTracks;
+  const noun = (isSearch || state.keyword) ? '条结果' : '个视频';
+
+  if (loading) {
     const spinner = document.createElement('span');
     spinner.className = 'tracks-spinner';
     const text = document.createElement('span');
@@ -802,41 +966,453 @@ function renderTracksFooter() {
     footer.append(spinner, text);
     return;
   }
-  if (state.tracksError) {
+  if (errText) {
     const text = document.createElement('span');
-    text.textContent = `加载更多失败：${state.tracksError}`;
+    text.textContent = `加载更多失败：${errText}`;
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'ghost';
     retry.textContent = '重试';
-    retry.addEventListener('click', () => loadMoreTracks());
+    retry.addEventListener('click', () => loadMoreFn());
     footer.append(text, retry);
     return;
   }
-  if (state.tracksHasMore) {
+  if (hasMore) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ghost';
-    btn.textContent = state.keyword
-      ? `加载更多搜索结果（已加载 ${state.tracks.length} 条）`
-      : `加载更多（已加载 ${state.tracks.length} / ${state.tracksTotal || '?'}）`;
-    btn.addEventListener('click', () => loadMoreTracks());
+    btn.textContent = isSearch
+      ? `加载更多结果（已加载 ${items.length} / ${state.biliSearchTotal || '?'} 条）`
+      : (state.keyword
+        ? `加载更多搜索结果（已加载 ${items.length} 条）`
+        : `加载更多（已加载 ${items.length} / ${state.tracksTotal || '?'}）`);
+    btn.addEventListener('click', () => loadMoreFn());
     footer.append(btn);
     return;
   }
-  if (state.tracks.length > FOLDER_PAGE_SIZE) {
-    footer.textContent = `已加载全部 ${state.tracks.length} ${noun}`;
+  if (items.length > (isSearch ? 20 : FOLDER_PAGE_SIZE)) {
+    footer.textContent = `已加载全部 ${items.length} ${noun}`;
     return;
   }
   footer.remove();
+}
+
+/* ------------------------------------------------------------------ 全站搜索与收藏夹编辑 */
+
+function syncBiliSearchClearState() {
+  const input = $('bili-search-input');
+  const wrap = input ? input.closest('.bili-search-input-wrap') : null;
+  if (!input || !wrap) return;
+  const has = Boolean(input.value);
+  wrap.classList.toggle('has-value', has);
+  const clearBtn = $('bili-search-clear');
+  if (clearBtn) clearBtn.tabIndex = has ? 0 : -1;
+}
+
+async function runBiliSearch(rawQuery) {
+  const query = String(rawQuery || '').trim();
+  const token = ++state.biliSearchToken;
+  state.biliSearchQuery = query;
+  state.biliSearchError = '';
+  if (!query) {
+    state.biliSearchTracks = [];
+    state.biliSearchPage = 0;
+    state.biliSearchTotal = 0;
+    state.biliSearchHasMore = false;
+    state.biliSearchLoading = false;
+    if (state.viewMode === 'bili-search') {
+      $('folder-meta').textContent = biliSearchMetaText();
+      renderTracks();
+    }
+    return;
+  }
+  state.biliSearchTracks = [];
+  state.biliSearchPage = 0;
+  state.biliSearchTotal = 0;
+  state.biliSearchHasMore = false;
+  state.biliSearchLoading = true;
+  if (state.viewMode === 'bili-search') {
+    $('folder-meta').textContent = biliSearchMetaText();
+    renderTracks();
+  }
+  try {
+    const qs = new URLSearchParams({ keyword: query, pn: '1', ps: '20' });
+    const data = await api(`/api/search?${qs}`);
+    if (token !== state.biliSearchToken) return;
+    state.biliSearchTracks = (data.items || []).filter((t) => t && t.bvid);
+    state.biliSearchPage = Number(data.page) || 1;
+    state.biliSearchTotal = Number(data.total) || state.biliSearchTracks.length;
+    state.biliSearchHasMore = Boolean(data.has_more);
+    state.biliSearchLoading = false;
+    if (state.viewMode === 'bili-search') {
+      $('folder-meta').textContent = biliSearchMetaText();
+      renderTracks();
+      $('tracks').scrollTop = 0;
+      fillTrackViewport();
+    }
+  } catch (err) {
+    if (token !== state.biliSearchToken) return;
+    state.biliSearchLoading = false;
+    state.biliSearchError = err.message || '搜索失败';
+    if (state.viewMode === 'bili-search') {
+      $('folder-meta').textContent = state.biliSearchError;
+      renderTracks();
+    }
+  }
+}
+
+async function loadMoreBiliSearch() {
+  if (!state.biliSearchHasMore || state.biliSearchLoading || !state.biliSearchQuery) return 0;
+  const token = state.biliSearchToken;
+  state.biliSearchLoading = true;
+  state.biliSearchError = '';
+  if (state.viewMode === 'bili-search') renderTracksFooter();
+  try {
+    const nextPage = (state.biliSearchPage || 1) + 1;
+    const qs = new URLSearchParams({
+      keyword: state.biliSearchQuery,
+      pn: String(nextPage),
+      ps: '20',
+    });
+    const data = await api(`/api/search?${qs}`);
+    if (token !== state.biliSearchToken) return 0;
+    state.biliSearchPage = Number(data.page) || nextPage;
+    state.biliSearchHasMore = Boolean(data.has_more);
+    if (Number(data.total) > 0) state.biliSearchTotal = Number(data.total);
+    const seen = new Set(state.biliSearchTracks.map((t) => t.bvid));
+    const fresh = (data.items || []).filter((t) => t && t.bvid && !seen.has(t.bvid));
+    if (fresh.length) {
+      if (state.viewMode === 'bili-search') {
+        appendTracks(fresh, 'search');
+        $('folder-meta').textContent = biliSearchMetaText();
+      } else {
+        state.biliSearchTracks.push(...fresh);
+      }
+    }
+    return fresh.length;
+  } catch (err) {
+    if (token !== state.biliSearchToken) return 0;
+    state.biliSearchError = err.message || '加载失败';
+    return 0;
+  } finally {
+    if (token === state.biliSearchToken) {
+      state.biliSearchLoading = false;
+      if (state.viewMode === 'bili-search') {
+        renderTracksFooter();
+        fillTrackViewport();
+      }
+    }
+  }
+}
+
+function setEditMode(enabled, { render = true } = {}) {
+  const next = Boolean(enabled) && state.viewMode === 'folder' && state.folderId !== null;
+  state.editMode = next;
+  state.selectedBvids.clear();
+  syncViewModeUi();
+  syncEditBar();
+  if (render && state.viewMode === 'folder') renderTracks();
+}
+
+function syncEditBar() {
+  const total = state.tracks.length;
+  const selected = state.tracks.reduce(
+    (acc, t) => acc + (state.selectedBvids.has(t.bvid) ? 1 : 0),
+    0,
+  );
+  const countEl = $('edit-count');
+  if (countEl) countEl.textContent = `已选 ${selected} 项`;
+  const selectAll = $('edit-select-all');
+  if (selectAll) {
+    selectAll.disabled = total === 0;
+    selectAll.checked = total > 0 && selected === total;
+    selectAll.indeterminate = selected > 0 && selected < total;
+  }
+  const removeBtn = $('edit-remove-btn');
+  if (removeBtn) removeBtn.disabled = selected === 0;
+}
+
+function toggleTrackSelected(bvid, row) {
+  if (!bvid) return;
+  if (state.selectedBvids.has(bvid)) state.selectedBvids.delete(bvid);
+  else state.selectedBvids.add(bvid);
+  const checked = state.selectedBvids.has(bvid);
+  if (row) {
+    row.classList.toggle('is-selected', checked);
+    const box = row.querySelector('.idx-check');
+    if (box) box.checked = checked;
+  }
+  syncEditBar();
+}
+
+let confirmResolve = null;
+let confirmReturnFocus = null;
+
+function closeConfirmModal(accepted = false) {
+  const modal = $('confirm-modal');
+  if (modal) modal.classList.add('hidden');
+  const resolver = confirmResolve;
+  confirmResolve = null;
+  const ret = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (ret && typeof ret.focus === 'function' && document.contains(ret)) {
+    ret.focus({ preventScroll: true });
+  }
+  if (resolver) resolver(accepted);
+}
+
+function openConfirmModal({ title, message, okLabel = '确认移除' }) {
+  const modal = $('confirm-modal');
+  if (!modal) return Promise.resolve(false);
+  if (confirmResolve) closeConfirmModal(false);
+  confirmReturnFocus = document.activeElement;
+  $('confirm-title').textContent = title;
+  $('confirm-message').textContent = message;
+  $('confirm-ok').textContent = okLabel;
+  modal.classList.remove('hidden');
+  $('confirm-cancel').focus();
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+  });
+}
+
+async function confirmRemoveTracks(tracks) {
+  const list = (tracks || []).filter((t) => t && t.bvid);
+  if (!list.length || state.folderId === null) return;
+  const title = list.length === 1
+    ? '从收藏夹移除视频'
+    : `移除选中的 ${list.length} 个视频`;
+  const message = list.length === 1
+    ? `确定将「${list[0].title || list[0].bvid}」从当前收藏夹中移除吗？该操作会同步修改你的 B 站收藏夹。`
+    : `确定将这 ${list.length} 个视频从当前收藏夹中移除吗？该操作会同步修改你的 B 站收藏夹。`;
+  const confirmed = await openConfirmModal({ title, message });
+  if (!confirmed) return;
+  await executeRemoveTracks(list);
+}
+
+async function executeRemoveTracks(tracks) {
+  const fid = state.folderId;
+  if (fid === null || !tracks.length) return;
+  const removeBtn = $('edit-remove-btn');
+  if (removeBtn) removeBtn.disabled = true;
+  try {
+    const payload = {
+      items: tracks.map((t) => ({
+        aid: Number(t.aid) || 0,
+        bvid: t.bvid,
+        media_type: Number(t.media_type) || 2,
+      })),
+    };
+    const res = await api(`/api/folder/${encodeURIComponent(fid)}/remove`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const removedSet = new Set(tracks.map((t) => t.bvid));
+    state.tracks = state.tracks.filter((t) => !removedSet.has(t.bvid));
+    removedSet.forEach((b) => state.selectedBvids.delete(b));
+    const removedCount = Number(res.removed) || tracks.length;
+    if (!state.keyword && state.tracksTotal > 0) {
+      state.tracksTotal = Math.max(state.tracks.length, state.tracksTotal - removedCount);
+    }
+    state.index = state.current
+      ? state.tracks.findIndex((t) => t.bvid === state.current.bvid)
+      : -1;
+    const folder = state.folders.find((f) => f.id === fid);
+    if (folder) {
+      folder.count = Math.max(0, (Number(folder.count) || 0) - removedCount);
+    }
+    for (const key of Array.from(state.shuffleCache.keys())) {
+      if (key.startsWith(`${fid}:`)) state.shuffleCache.delete(key);
+    }
+    if (state.queueSource && state.queueSource.folderId === fid && state.queue.length) {
+      const activeBvid = state.current ? state.current.bvid : (state.nowTrack ? state.nowTrack.bvid : '');
+      state.queue = state.queue.filter((t) => !removedSet.has(t.bvid));
+      state.queuePos = activeBvid ? state.queue.findIndex((t) => t.bvid === activeBvid) : -1;
+      if (npOpen()) npRenderQueue();
+    }
+    if (!state.tracks.length && state.editMode) {
+      state.editMode = false;
+    }
+    renderFolders();
+    renderFolderSettings();
+    updateFolderMeta();
+    renderTracks();
+    syncEditBar();
+    fillTrackViewport();
+    showAppToast(`已从收藏夹移除 ${removedCount} 个视频`);
+  } catch (err) {
+    if (err.status === 401) openLogin();
+    showAppToast(`移除失败：${err.message}`, true);
+    syncEditBar();
+  }
+}
+
+let favPickerReturnFocus = null;
+
+function closeFavPicker() {
+  const modal = $('fav-picker-modal');
+  if (modal) modal.classList.add('hidden');
+  state.favPicker = {
+    track: null,
+    aid: 0,
+    folders: [],
+    initialIds: new Set(),
+    selectedIds: new Set(),
+    loading: false,
+    saving: false,
+  };
+  const ret = favPickerReturnFocus;
+  favPickerReturnFocus = null;
+  if (ret && typeof ret.focus === 'function' && document.contains(ret)) {
+    ret.focus({ preventScroll: true });
+  }
+}
+
+function renderFavPickerBody() {
+  const box = $('fav-picker-list');
+  const saveBtn = $('fav-picker-save');
+  if (!box || !saveBtn) return;
+  const fp = state.favPicker;
+  box.innerHTML = '';
+  if (fp.loading) {
+    box.appendChild(npEl('div', 'fav-picker-empty', '正在读取你的收藏夹…'));
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存';
+    return;
+  }
+  if (!fp.folders.length) {
+    box.appendChild(npEl('div', 'fav-picker-empty', '没有可用的收藏夹'));
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存';
+    return;
+  }
+  const hidden = hiddenFolderIds();
+  for (const folder of fp.folders) {
+    const row = document.createElement('label');
+    row.className = 'fav-picker-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'fav-picker-check';
+    check.checked = fp.selectedIds.has(Number(folder.id));
+    check.disabled = fp.saving;
+    check.addEventListener('change', () => {
+      const fid = Number(folder.id);
+      if (check.checked) fp.selectedIds.add(fid);
+      else fp.selectedIds.delete(fid);
+    });
+    const name = document.createElement('span');
+    name.className = 'fav-picker-name';
+    name.textContent = folder.title || '未命名收藏夹';
+    row.append(check, name);
+    if (hidden.has(Number(folder.id))) {
+      row.appendChild(npEl('span', 'fav-picker-hidden-tag', '已隐藏'));
+    }
+    row.appendChild(npEl('span', 'fav-picker-count', String(folder.count || 0)));
+    box.appendChild(row);
+  }
+  saveBtn.disabled = fp.saving;
+  saveBtn.textContent = fp.saving ? '保存中…' : '保存';
+}
+
+async function openFavPicker(track) {
+  if (!track || !track.bvid) return;
+  if (!state.demo && !(state.user && state.user.logged_in)) {
+    showAppToast('请先登录 B 站账号', true);
+    openLogin();
+    return;
+  }
+  favPickerReturnFocus = document.activeElement;
+  state.favPicker = {
+    track,
+    aid: Number(track.aid) || 0,
+    folders: [],
+    initialIds: new Set(),
+    selectedIds: new Set(),
+    loading: true,
+    saving: false,
+  };
+  $('fav-picker-track').textContent = track.title || track.bvid;
+  renderFavPickerBody();
+  $('fav-picker-modal').classList.remove('hidden');
+  $('fav-picker-close').focus();
+  try {
+    const qs = new URLSearchParams({
+      aid: String(Number(track.aid) || 0),
+      bvid: track.bvid,
+      media_type: String(Number(track.media_type) || 2),
+    });
+    const data = await api(`/api/fav/folders?${qs}`);
+    if (!state.favPicker.track || state.favPicker.track.bvid !== track.bvid) return;
+    const folders = data.folders || [];
+    const initial = new Set(
+      folders.filter((f) => Number(f.fav_state) === 1).map((f) => Number(f.id)),
+    );
+    state.favPicker.aid = Number(data.aid) || Number(track.aid) || 0;
+    state.favPicker.folders = folders;
+    state.favPicker.initialIds = initial;
+    state.favPicker.selectedIds = new Set(initial);
+    state.favPicker.loading = false;
+    renderFavPickerBody();
+  } catch (err) {
+    if (!state.favPicker.track || state.favPicker.track.bvid !== track.bvid) return;
+    closeFavPicker();
+    if (err.status === 401) openLogin();
+    showAppToast(`读取收藏夹失败：${err.message}`, true);
+  }
+}
+
+async function saveFavPicker() {
+  const fp = state.favPicker;
+  if (!fp.track || fp.loading || fp.saving) return;
+  const addIds = Array.from(fp.selectedIds).filter((id) => !fp.initialIds.has(id));
+  const delIds = Array.from(fp.initialIds).filter((id) => !fp.selectedIds.has(id));
+  if (!addIds.length && !delIds.length) {
+    closeFavPicker();
+    showAppToast('收藏夹未改动');
+    return;
+  }
+  fp.saving = true;
+  renderFavPickerBody();
+  try {
+    await api('/api/fav/deal', {
+      method: 'POST',
+      body: JSON.stringify({
+        aid: fp.aid || 0,
+        bvid: fp.track.bvid,
+        media_type: Number(fp.track.media_type) || 2,
+        add_folder_ids: addIds,
+        del_folder_ids: delIds,
+      }),
+    });
+    const touched = new Set([...addIds, ...delIds]);
+    for (const key of Array.from(state.shuffleCache.keys())) {
+      const fid = Number(key.split(':', 1)[0]);
+      if (touched.has(fid)) state.shuffleCache.delete(key);
+    }
+    const currentFid = state.folderId;
+    const shouldReloadCurrent =
+      state.viewMode === 'folder' && currentFid !== null && touched.has(Number(currentFid));
+    closeFavPicker();
+    await loadFolders();
+    if (shouldReloadCurrent) {
+      await loadTracks($('folder-title').textContent, state.keyword);
+    }
+    showAppToast('收藏夹已更新');
+  } catch (err) {
+    fp.saving = false;
+    renderFavPickerBody();
+    if (err.status === 401) openLogin();
+    showAppToast(`更新收藏夹失败：${err.message}`, true);
+  }
 }
 
 
 /* ------------------------------------------------------------------ 播放 */
 
 function playIndex(i) {
-  if (i < 0 || i >= state.tracks.length) return;
-  startTrack(state.tracks[i], i, currentView());
+  const list = activeTracks();
+  if (i < 0 || i >= list.length) return;
+  startTrack(list[i], i, currentView());
 }
 
 async function playTrackNow(track) {
@@ -974,7 +1550,7 @@ function playNext(step = 1) {
     return;
   }
 
-  const queue = state.queue.length ? state.queue : state.tracks;
+  const queue = state.queue.length ? state.queue : activeTracks();
   if (!queue.length) return;
   const curPos = state.queue.length ? state.queuePos : state.index;
   const next = curPos + step;
@@ -982,7 +1558,7 @@ function playNext(step = 1) {
     const lastPos = queue.length - 1;
     if (state.queue.length) {
       state.queuePos = lastPos;
-      state.index = state.tracks.findIndex((t) => t.bvid === queue[lastPos].bvid);
+      state.index = activeTracks().findIndex((t) => t.bvid === queue[lastPos].bvid);
       playTrackNow(queue[lastPos]);
     } else {
       playIndex(lastPos);
@@ -991,17 +1567,22 @@ function playNext(step = 1) {
   }
   if (next >= queue.length) {
     const sameView = state.queueKey === viewKey(currentView());
+    const hasMore = state.viewMode === 'bili-search'
+      ? (state.biliSearchHasMore && !state.biliSearchLoading)
+      : (state.tracksHasMore && !state.tracksLoading);
+    const loadMoreFn = state.viewMode === 'bili-search' ? loadMoreBiliSearch : loadMoreTracks;
     // 顺序播放到已加载的末尾：先补下一页再接着播，不用手动滚动列表
-    if (step > 0 && sameView && state.tracksHasMore && !state.tracksLoading) {
+    if (step > 0 && sameView && hasMore) {
       const start = queue.length;
       const playTok = state.playToken;
-      const trkTok = state.tracksToken;
-      loadMoreTracks().then((added) => {
-        if (playTok !== state.playToken || trkTok !== state.tracksToken) return;
-        const activeQueue = state.queue.length ? state.queue : state.tracks;
+      const trkTok = state.viewMode === 'bili-search' ? state.biliSearchToken : state.tracksToken;
+      loadMoreFn().then((added) => {
+        const curTrkTok = state.viewMode === 'bili-search' ? state.biliSearchToken : state.tracksToken;
+        if (playTok !== state.playToken || trkTok !== curTrkTok) return;
+        const activeQueue = state.queue.length ? state.queue : activeTracks();
         if (added > 0 && activeQueue.length > start) {
           state.queuePos = start;
-          state.index = state.tracks.findIndex((t) => t.bvid === activeQueue[start].bvid);
+          state.index = activeTracks().findIndex((t) => t.bvid === activeQueue[start].bvid);
           playTrackNow(activeQueue[start]);
         }
       });
@@ -1010,7 +1591,7 @@ function playNext(step = 1) {
   }
   if (state.queue.length) {
     state.queuePos = next;
-    state.index = state.tracks.findIndex((t) => t.bvid === queue[next].bvid);
+    state.index = activeTracks().findIndex((t) => t.bvid === queue[next].bvid);
     playTrackNow(queue[next]);
   } else {
     playIndex(next);
@@ -1148,6 +1729,9 @@ function npFolderTitle() {
 }
 
 function npSourceLabel(source) {
+  if (isBiliSearchSource(source)) {
+    return source.keyword ? `B 站搜索「${source.keyword}」` : 'B 站全站搜索';
+  }
   const keyword = source && source.keyword ? source.keyword : state.keyword;
   if (keyword) return `搜索「${keyword}」`;
   const folder = source && source.folderId !== null && source.folderId !== undefined
@@ -1396,7 +1980,12 @@ function npRenderQueue() {
   const view = npQueueView();
   const items = view.items;
   const shuffled = view.shuffled;
-  const total = shuffled ? items.length : (state.tracksTotal || items.length);
+  const isSearchSource = isBiliSearchSource(state.queueSource);
+  const queueHasMore = isSearchSource ? state.biliSearchHasMore : state.tracksHasMore;
+  const queueLoading = isSearchSource ? state.biliSearchLoading : state.tracksLoading;
+  const total = shuffled
+    ? items.length
+    : (isSearchSource ? (state.biliSearchTotal || items.length) : (state.tracksTotal || items.length));
 
   let start = 0;
   if (items.length > NP_QUEUE_WINDOW) {
@@ -1411,8 +2000,8 @@ function npRenderQueue() {
     total,
     state.shuffle ? 1 : 0,
     state.shuffleLoading ? 1 : 0,
-    state.tracksHasMore ? 1 : 0,
-    state.tracksLoading ? 1 : 0,
+    queueHasMore ? 1 : 0,
+    queueLoading ? 1 : 0,
     view.pos,
     start,
     visible.map((t) => t.bvid).join(','),
@@ -1437,7 +2026,7 @@ function npRenderQueue() {
   let hint = items.length
     ? `${String(pos).padStart(2, '0')} / ${String(total || items.length).padStart(2, '0')}`
     : '';
-  if (!shuffled && state.tracksHasMore) hint = `${hint} · 还有更多未加载`;
+  if (!shuffled && queueHasMore) hint = `${hint} · 还有更多未加载`;
   $('np-queue-hint').textContent = hint;
 
   box.replaceChildren();
@@ -1457,10 +2046,10 @@ function npRenderQueue() {
   const remaining = items.length - start - visible.length;
   if (remaining > 0) {
     box.append(npEl('div', 'np-queue-foot', `后面还有 ${remaining} 首`));
-  } else if (!shuffled && state.tracksHasMore) {
-    const more = npEl('button', 'np-queue-more', state.tracksLoading ? '正在加载下一页…' : '加载下一页');
+  } else if (!shuffled && queueHasMore) {
+    const more = npEl('button', 'np-queue-more', queueLoading ? '正在加载下一页…' : '加载下一页');
     more.type = 'button';
-    more.disabled = Boolean(state.tracksLoading);
+    more.disabled = Boolean(queueLoading);
     box.append(more);
   } else {
     box.append(npEl('div', 'np-queue-foot', `队列结束 · 共 ${items.length} 首`));
@@ -3505,9 +4094,23 @@ async function beginQrLogin() {
 
 /** 清掉上一个账号的收藏夹、随机池与播放状态。 */
 function resetLibraryAndPlayer() {
+  closeConfirmModal(false);
+  closeFavPicker();
   closeNowPlaying();
   lyricsForceClose();
   resetCoverPrefetch();
+  state.viewMode = 'folder';
+  state.editMode = false;
+  state.selectedBvids.clear();
+  state.biliSearchQuery = '';
+  state.biliSearchTracks = [];
+  state.biliSearchPage = 0;
+  state.biliSearchTotal = 0;
+  state.biliSearchHasMore = false;
+  state.biliSearchLoading = false;
+  state.biliSearchError = '';
+  state.biliSearchToken += 1;
+  syncViewModeUi();
   if (state.trackAbort) state.trackAbort.abort();
   state.trackAbort = null;
   clearTimeout(state.audioRetryTimer);
@@ -4373,6 +4976,11 @@ function setupTracksScroll() {
   const box = $('tracks');
   if (!box) return;
   box.addEventListener('scroll', () => {
+    if (state.viewMode === 'bili-search') {
+      if (!state.biliSearchHasMore || state.biliSearchLoading) return;
+      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 260) loadMoreBiliSearch();
+      return;
+    }
     if (!state.tracksHasMore || state.tracksLoading) return;
     if (box.scrollTop + box.clientHeight >= box.scrollHeight - 260) loadMoreTracks();
   }, { passive: true });
@@ -4404,6 +5012,8 @@ async function boot() {
     updateShuffleUi();
     applyPreferences();
     syncSettingsUi();
+    syncViewModeUi();
+    syncBiliSearchClearState();
     if (!data.user.logged_in && !data.demo) {
       $('folder-meta').textContent = state.desktop
         ? '还没有登录，点「登录」扫码，或使用账号密码 / 短信验证码'
@@ -4558,6 +5168,88 @@ $('login-window-cancel').addEventListener('click', async () => {
   closeLogin(false);
 });
 $('login-window-retry').addEventListener('click', () => beginDesktopLogin(state.desktopMode));
+
+// 全站搜索、收藏夹编辑、添加弹窗与确认弹窗
+$('nav-bili-search').addEventListener('click', openBiliSearchView);
+$('mobile-bili-search').addEventListener('click', () => {
+  if (state.viewMode === 'bili-search') {
+    const visible = visibleFolders();
+    const fallback = visible.find((f) => f.id === state.folderId) || visible[0];
+    if (fallback) selectFolder(fallback.id, fallback.title);
+    else {
+      state.viewMode = 'folder';
+      syncViewModeUi();
+      renderTracks();
+    }
+  } else {
+    openBiliSearchView();
+  }
+});
+$('bili-search-input').addEventListener('input', syncBiliSearchClearState);
+$('bili-search-input').addEventListener('keydown', (evt) => {
+  if (evt.code === 'Enter') {
+    evt.preventDefault();
+    runBiliSearch($('bili-search-input').value);
+  } else if (evt.code === 'Escape') {
+    evt.preventDefault();
+    evt.stopPropagation();
+    const input = $('bili-search-input');
+    if (input.value) {
+      input.value = '';
+      syncBiliSearchClearState();
+      runBiliSearch('');
+    } else {
+      input.blur();
+    }
+  }
+});
+$('bili-search-clear').addEventListener('click', () => {
+  const input = $('bili-search-input');
+  input.value = '';
+  syncBiliSearchClearState();
+  runBiliSearch('');
+  input.focus();
+});
+$('bili-search-submit').addEventListener('click', () => {
+  runBiliSearch($('bili-search-input').value);
+});
+
+$('folder-edit-btn').addEventListener('click', () => {
+  setEditMode(!state.editMode);
+});
+$('edit-done-btn').addEventListener('click', () => setEditMode(false));
+$('edit-select-all').addEventListener('change', (evt) => {
+  if (evt.target.checked) {
+    state.tracks.forEach((t) => state.selectedBvids.add(t.bvid));
+  } else {
+    state.selectedBvids.clear();
+  }
+  document.querySelectorAll('#tracks .track').forEach((row) => {
+    const checked = state.selectedBvids.has(row.dataset.bvid);
+    row.classList.toggle('is-selected', checked);
+    const box = row.querySelector('.idx-check');
+    if (box) box.checked = checked;
+  });
+  syncEditBar();
+});
+$('edit-remove-btn').addEventListener('click', () => {
+  const chosen = state.tracks.filter((t) => state.selectedBvids.has(t.bvid));
+  confirmRemoveTracks(chosen);
+});
+
+$('fav-picker-close').addEventListener('click', closeFavPicker);
+$('fav-picker-cancel').addEventListener('click', closeFavPicker);
+$('fav-picker-save').addEventListener('click', saveFavPicker);
+$('fav-picker-modal').addEventListener('click', (evt) => {
+  if (evt.target === $('fav-picker-modal')) closeFavPicker();
+});
+
+$('confirm-close').addEventListener('click', () => closeConfirmModal(false));
+$('confirm-cancel').addEventListener('click', () => closeConfirmModal(false));
+$('confirm-ok').addEventListener('click', () => closeConfirmModal(true));
+$('confirm-modal').addEventListener('click', (evt) => {
+  if (evt.target === $('confirm-modal')) closeConfirmModal(false);
+});
 
 // 收藏夹显示管理
 $('manage-folders').addEventListener('click', () => openSettings('folders'));
@@ -4771,6 +5463,18 @@ $('audio').addEventListener('error', () => {
 });
 
 document.addEventListener('keydown', (evt) => {
+  const confirmOpen = !$('confirm-modal').classList.contains('hidden');
+  if (confirmOpen) {
+    if (evt.code === 'Escape') { evt.preventDefault(); closeConfirmModal(false); }
+    else if (evt.code === 'Tab') trapContainerFocus($('confirm-modal'), evt);
+    return;
+  }
+  const favPickerOpen = !$('fav-picker-modal').classList.contains('hidden');
+  if (favPickerOpen) {
+    if (evt.code === 'Escape') { evt.preventDefault(); closeFavPicker(); }
+    else if (evt.code === 'Tab') trapContainerFocus($('fav-picker-modal'), evt);
+    return;
+  }
   const settingsOpen = !$('settings-modal').classList.contains('hidden');
   const loginOpen = !$('login-modal').classList.contains('hidden');
   if (settingsOpen) {
@@ -4843,11 +5547,12 @@ document.addEventListener('keydown', (evt) => {
     }
   }
 
-  // ⌘/Ctrl + K 聚焦收藏夹搜索（桌面版与网页版统一）
+  // ⌘/Ctrl + K 聚焦当前搜索框（全站搜索或收藏夹内搜索）
   if ((evt.ctrlKey || evt.metaKey) && evt.code === 'KeyK') {
     evt.preventDefault();
-    $('search').focus();
-    $('search').select();
+    const targetInput = state.viewMode === 'bili-search' ? $('bili-search-input') : $('search');
+    targetInput.focus();
+    targetInput.select();
     return;
   }
 
@@ -4856,8 +5561,9 @@ document.addEventListener('keydown', (evt) => {
   const noMod = !evt.ctrlKey && !evt.metaKey && !evt.altKey;
   if (!detailOpen && evt.key === '/' && noMod) {
     evt.preventDefault();
-    $('search').focus();
-    $('search').select();
+    const targetInput = state.viewMode === 'bili-search' ? $('bili-search-input') : $('search');
+    targetInput.focus();
+    targetInput.select();
     return;
   }
   if (!detailOpen && evt.code === 'KeyF' && noMod) {
@@ -4913,11 +5619,23 @@ window.addEventListener('beforeunload', () => {
 });
 
 $('tracks').addEventListener('click', (evt) => {
+  const actionBtn = evt.target.closest ? evt.target.closest('.track-action-btn') : null;
   const row = evt.target.closest('.track');
-  if (row) activateTrackRow(row);
+  if (!row) return;
+  if (actionBtn) {
+    evt.stopPropagation();
+    const idx = Number(row.dataset.index);
+    const track = activeTracks()[idx];
+    if (!track) return;
+    if (actionBtn.classList.contains('is-fav')) openFavPicker(track);
+    else if (actionBtn.classList.contains('is-remove')) confirmRemoveTracks([track]);
+    return;
+  }
+  activateTrackRow(row);
 });
 $('tracks').addEventListener('keydown', (evt) => {
   if (evt.code !== 'Enter' && evt.code !== 'Space') return;
+  if (evt.target.closest && evt.target.closest('.track-action-btn')) return;
   const row = evt.target.closest('.track');
   if (!row) return;
   evt.preventDefault();
@@ -4926,7 +5644,8 @@ $('tracks').addEventListener('keydown', (evt) => {
 $('np-queue').addEventListener('click', (evt) => {
   const more = evt.target.closest('.np-queue-more');
   if (more) {
-    loadMoreTracks();
+    if (isBiliSearchSource(state.queueSource)) loadMoreBiliSearch();
+    else loadMoreTracks();
     return;
   }
   const row = evt.target.closest('.np-q-row');

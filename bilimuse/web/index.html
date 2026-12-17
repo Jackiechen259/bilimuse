@@ -70,6 +70,16 @@
         <button class="ghost small-btn" id="login-btn">登录</button>
       </div>
 
+      <nav class="side-nav" aria-label="发现">
+        <button type="button" class="side-nav-item" id="nav-bili-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="10.8" cy="10.8" r="6.8" />
+            <path d="m15.8 15.8 4.2 4.2" />
+          </svg>
+          <span>全站搜索</span>
+        </button>
+      </nav>
+
       <div class="side-section">
         <div class="side-label">
           <span>收藏夹<span class="side-count" id="folder-count"></span></span>
@@ -99,19 +109,19 @@
             </button>
           </div>
         </div>
-        <p class="sidebar-note"><i class="status-dot" aria-hidden="true"></i>本地播放 · 收藏夹只读</p>
+        <p class="sidebar-note"><i class="status-dot" aria-hidden="true"></i>本地播放 · 支持收藏夹管理</p>
       </div>
     </aside>
 
     <main class="main">
       <header class="topbar" data-tauri-drag-region="deep">
         <div class="titles">
-          <span class="eyebrow">Library · 音乐库</span>
+          <span class="eyebrow" id="view-eyebrow">Library · 音乐库</span>
           <h2 id="folder-title">选择一个收藏夹</h2>
           <p class="muted" id="folder-meta">登录后这里会列出你的收藏夹</p>
         </div>
         <div class="top-actions">
-          <div class="search" role="search" aria-label="搜索收藏夹">
+          <div class="search" id="folder-search-wrap" role="search" aria-label="搜索收藏夹">
             <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="10.8" cy="10.8" r="6.8" />
               <path d="m15.8 15.8 4.2 4.2" />
@@ -122,6 +132,8 @@
             </button>
             <kbd class="search-kbd" id="search-kbd" aria-hidden="true">Ctrl K</kbd>
           </div>
+          <button type="button" class="ghost top-action-btn mobile-only-btn" id="mobile-bili-search" title="全站搜索" aria-label="打开全站搜索">全站搜索</button>
+          <button type="button" class="ghost top-action-btn hidden" id="folder-edit-btn" title="编辑收藏夹内容" aria-pressed="false">编辑</button>
           <button class="icon-btn" id="settings-btn" title="设置" aria-label="打开设置">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="3.2" />
@@ -148,8 +160,34 @@
         </div>
       </header>
 
-      <section class="list-head">
-        <span>#</span><span>曲目</span><span>时长</span>
+      <section class="bili-search-bar hidden" id="bili-search-bar" role="search" aria-label="B 站全站搜索">
+        <div class="bili-search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="10.8" cy="10.8" r="6.8" />
+            <path d="m15.8 15.8 4.2 4.2" />
+          </svg>
+          <input id="bili-search-input" type="search" placeholder="搜索 B 站视频、歌曲、UP 主…（回车搜索）" autocomplete="off" aria-label="搜索 B 站视频" />
+          <button type="button" class="search-clear" id="bili-search-clear" title="清空搜索" aria-label="清空搜索" tabindex="-1">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+          </button>
+        </div>
+        <button type="button" class="primary-btn" id="bili-search-submit">搜索</button>
+      </section>
+
+      <section class="edit-bar hidden" id="edit-bar" aria-label="收藏夹编辑操作">
+        <label class="edit-select-all">
+          <input type="checkbox" id="edit-select-all" />
+          <span>全选</span>
+        </label>
+        <span class="edit-count" id="edit-count">已选 0 项</span>
+        <div class="edit-actions">
+          <button type="button" class="ghost danger" id="edit-remove-btn" disabled>移除所选</button>
+          <button type="button" class="ghost" id="edit-done-btn">完成</button>
+        </div>
+      </section>
+
+      <section class="list-head" id="list-head">
+        <span>#</span><span>曲目</span><span>时长</span><span class="list-head-act">操作</span>
       </section>
 
       <section id="tracks" class="tracks"></section>
@@ -1137,6 +1175,37 @@
           <button class="ghost hidden" id="login-window-retry">重试</button>
           <button class="ghost" id="login-window-cancel">取消</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="fav-picker-modal">
+    <div class="modal-card fav-picker-card" role="dialog" aria-modal="true" aria-labelledby="fav-picker-title">
+      <button class="close" id="fav-picker-close" type="button" aria-label="关闭添加到收藏夹">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+      </button>
+      <span class="eyebrow">Favorites · 收藏夹</span>
+      <h3 id="fav-picker-title">添加到收藏夹</h3>
+      <p class="fav-picker-track muted" id="fav-picker-track"></p>
+      <div class="fav-picker-list" id="fav-picker-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="ghost" id="fav-picker-cancel">取消</button>
+        <button type="button" class="primary-btn" id="fav-picker-save" disabled>保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="confirm-modal">
+    <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <button class="close" id="confirm-close" type="button" aria-label="关闭确认">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg>
+      </button>
+      <span class="eyebrow">Favorites · 移除确认</span>
+      <h3 id="confirm-title">确认移除</h3>
+      <p class="confirm-message" id="confirm-message"></p>
+      <div class="modal-actions">
+        <button type="button" class="ghost" id="confirm-cancel">取消</button>
+        <button type="button" class="ghost danger" id="confirm-ok">确认移除</button>
       </div>
     </div>
   </div>

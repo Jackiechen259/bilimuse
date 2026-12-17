@@ -14,6 +14,8 @@ BiliMuse 把这两件事一起解决：扫码登录后直接列出你的收藏�
 - **登录**：扫码；桌面版和安卓版还可切账号密码 / 短信验证码（在 B 站官方页面完成极验，只读取登录 cookie，不保存密码）。登录态只写本机 `~/.config/bilimuse/session.json`（0600）
 - **收藏夹即歌单**：列出全部收藏夹、夹内搜索、顺序 / 循环播放、空格控制；列表按页滚动加载，滚到底自动补下一页（也能点「加载更多」）；随机播放会补全整个收藏夹（或全部搜索结果），不只随机已加载的分页
 - **收藏夹显示管理**：桌面 / 网页版在设置里、安卓版在独立的「收藏夹管理」页逐项开关，支持一键全选 / 一键全不选；只影响本机列表，不会取消 B 站收藏，新收藏夹默认显示
+- **全站搜索**：网页 / 桌面侧栏「全站搜索」与安卓「全站搜索」页直接搜索 B 站视频，结果可试听、加入播放队列或收藏到指定收藏夹；演示模式同样可用
+- **收藏夹写入管理**：网页 / 桌面在收藏夹工具栏点「编辑」可多选移除条目，也可在播放 / 搜索条目上「添加到收藏夹」；安卓端同样支持搜索页收藏与收藏夹内多选移除（操作前会弹确认，并同步修改 B 站收藏夹）
 - **音质优先**：Hi-Res 无损 → 杜比全景声 → 最高码率（192K/132K/64K）
 - **播放详情页**：大封面 + 走带 + 播放队列组成的一屏播放器；BTR 遥测收进底部「传输详情」抽屉。扁平版式：方形封面、1px 细线、粉色播放头贯穿进度与当前项；`F` 打开、`Esc` 返回、`Q` 收起队列；窗口不高时自动换成封面在左、走带在右的横向布局
 - **整页同步歌词**：三端一致的整页同步歌词，走带「词」键或 `L` 打开；来源依次为本地 LRC、B 站人工字幕、在线并行择优（LRCLIB / 网易云音乐 / QQ 音乐）、B 站 AI 字幕，界面始终标注来源；命中同步歌词且本视频有字幕时自动校准整首偏移；支持点行跳转、偏移 ±0.5s、导入 `.lrc`、搜索并锁定候选；只有打开歌词视图时才请求，失败不影响播放。设计见 [docs/LYRICS.md](docs/LYRICS.md)
@@ -233,7 +235,7 @@ bilimuse/
 │   │   ├── data/       # WBI 签名、B 站 API、登录态、演示 CDN、自动更新
 │   │   ├── player/     # MediaLibraryService / MediaController / DataSource
 │   │   └── ui/         # Compose 界面
-│   └── app/src/test/   # 175 个 JVM 测试
+│   └── app/src/test/   # 186 个 JVM 测试
 ├── scripts/            # 基准脚本 + 边车打包 / 图标生成
 ├── tests/              # 测试：引擎正确性、限速场景提速、断流恢复、Range、启动器、歌词
 └── docs/               # DESIGN.md / ARCHITECTURE.md / DESKTOP.md / PLAYBACK.md / ANDROID.md / LYRICS.md
@@ -254,6 +256,10 @@ bilimuse/
 | `POST` | `/api/logout` | 清本地登录态 |
 | `GET` | `/api/folders` | 收藏夹列表 |
 | `GET` | `/api/folder/{fid}?pn=&ps=&keyword=` | 收藏夹内容（分页 / 搜索） |
+| `POST` | `/api/folder/{fid}/remove` | 从收藏夹移除条目：`{"items": [{"aid": ..., "bvid": "..."}]}` |
+| `GET` | `/api/search?keyword=&pn=&ps=` | 全站搜索 B 站视频（分页） |
+| `GET` | `/api/fav/folders` | 收藏夹列表（含条目数，用于「添加到收藏夹」） |
+| `POST` | `/api/fav/deal` | 添加 / 移除条目所属收藏夹：`{"aid": ..., "bvid": "...", "add_folder_ids": [...], "del_folder_ids": [...]}` |
 | `POST` | `/api/track` | 解析音轨：`{"bvid": "..."}` → 流 ID、大小、音质、节点数 |
 | `GET/HEAD` | `/api/stream/{id}` | 音频流，支持 `Range` |
 | `GET` | `/api/stats/{id}` | 引擎实时指标（节点、块、速度、对冲） |
@@ -263,12 +269,12 @@ bilimuse/
 ## 测试
 
 ```bash
-.venv/bin/python -m pytest -q      # 247 passed（共收集 248 个用例；1 个既有的平台相关失败）
+.venv/bin/python -m pytest -q      # 271 passed
 ```
 
 歌词功能与匹配优化相关共 202 个 Python 用例，全部离线（FakeBili / monkeypatch），见
 `tests/test_lyrics.py` / `tests/test_lyrics_api.py` / `tests/test_lyrics_offset.py` /
-`tests/test_lyrics_providers.py`。本机 Windows 上除既有的
+`tests/test_lyrics_providers.py`。全站搜索与收藏夹写入相关用例见 `tests/test_search_and_fav.py`。本机 Windows 上除既有的
 `test_launcher.py::test_port_conflict_raises`（`SO_REUSEADDR` 的平台语义差异，与歌词无关）外，
 机器负载高时 `tests/test_btr.py` 的计时断言也会偶发失败（单独重跑通过）。
 
@@ -278,7 +284,7 @@ bilimuse/
 cd desktop/src-tauri && cargo test --release login
 ```
 
-安卓版的引擎、WBI 签名、演示 CDN、音轨选择、Android Auto 媒体 ID、自动更新、播放队列展示、随机顺序展开和歌词解析与匹配另有 175 个纯 JVM 测试（不需要模拟器）：
+安卓版的引擎、WBI 签名、演示 CDN、音轨选择、Android Auto 媒体 ID、自动更新、播放队列展示、随机顺序展开、歌词解析与匹配、全站搜索和收藏夹写入另有 186 个纯 JVM 测试（不需要模拟器）：
 
 ```bash
 cd android && ./gradlew :app:testDebugUnitTest
@@ -290,7 +296,7 @@ cd android && ./gradlew :app:testDebugUnitTest
 
 - Hi-Res / 杜比音轨需要大会员账号，普通账号最高 192K
 - 番剧、付费课程、部分版权内容拿不到 dash 流，会返回错误
-- 只读收藏夹，不做收藏 / 投币 / 评论等写操作
+- 收藏相关写操作仅限添加 / 移除收藏夹条目，不做投币、评论等其他写操作
 - 歌词依赖 B 站字幕与在线曲库（LRCLIB / 网易云音乐 / QQ 音乐），冷门 / 自制视频可能没有歌词；网易云与 QQ 走非官方接口，限流或改版时只会让该来源暂时不可用
 - 在线歌词匹配的是歌曲版本，视频带前奏 / 口白时整首可能偏移：命中同步歌词且 B 站字幕可用时会自动校准并标注「自动校准」，仍可用 ±0.5s 手动微调
 - B 站 AI 字幕是语音识别，可能有错字

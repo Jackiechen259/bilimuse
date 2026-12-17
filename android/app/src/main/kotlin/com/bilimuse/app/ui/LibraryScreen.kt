@@ -41,13 +41,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +87,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
 import coil.compose.AsyncImage
 import com.bilimuse.app.LibraryUiState
 import com.bilimuse.app.data.Folder
@@ -104,10 +111,15 @@ fun LibraryScreen(
     onDemoClick: () -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
+    onOpenBiliSearch: () -> Unit = {},
+    onRemoveTracks: (List<TrackItem>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var folderPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var editMode by rememberSaveable { mutableStateOf(false) }
+    var selectedBvids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingRemove by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     val motion = LocalMotion.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -120,7 +132,20 @@ fun LibraryScreen(
     LaunchedEffect(state.folders.isEmpty()) {
         if (state.folders.isEmpty()) folderPickerOpen = false
     }
-    androidx.activity.compose.BackHandler(enabled = searchOpen) {
+    LaunchedEffect(state.selectedFolderId) {
+        editMode = false
+        selectedBvids = emptySet()
+    }
+    LaunchedEffect(state.tracks) {
+        val currentIds = state.tracks.map { it.bvid }.toSet()
+        selectedBvids = selectedBvids.intersect(currentIds)
+        if (state.tracks.isEmpty()) editMode = false
+    }
+    androidx.activity.compose.BackHandler(enabled = editMode) {
+        editMode = false
+        selectedBvids = emptySet()
+    }
+    androidx.activity.compose.BackHandler(enabled = searchOpen && !editMode) {
         searchOpen = false
         onSearchChange("")
     }
@@ -133,6 +158,7 @@ fun LibraryScreen(
             user = state.user,
             demo = state.demo,
             searchOpen = searchOpen,
+            onOpenBiliSearch = onOpenBiliSearch,
             onSearchToggle = {
                 searchOpen = !searchOpen
                 if (!searchOpen) onSearchChange("")
@@ -212,7 +238,43 @@ fun LibraryScreen(
             )
         }
 
-        FolderHeader(state, onManageFolders)
+        FolderHeader(
+            state = state,
+            editMode = editMode,
+            onToggleEdit = {
+                editMode = !editMode
+                selectedBvids = emptySet()
+            },
+            onManageFolders = onManageFolders,
+        )
+
+        AnimatedVisibility(
+            visible = editMode,
+            enter = fadeIn(motion.tween(MotionTokens.Fast)) +
+                expandVertically(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)),
+            exit = fadeOut(motion.tween(MotionTokens.Fast)) +
+                shrinkVertically(motion.tween(MotionTokens.Fast, easing = MotionEase.In)),
+        ) {
+            EditActionBar(
+                selectedCount = selectedBvids.size,
+                totalCount = state.tracks.size,
+                removing = state.removingFav,
+                onToggleSelectAll = {
+                    selectedBvids = if (selectedBvids.size == state.tracks.size) {
+                        emptySet()
+                    } else {
+                        state.tracks.map { it.bvid }.toSet()
+                    }
+                },
+                onRemoveSelected = {
+                    pendingRemove = state.tracks.filter { it.bvid in selectedBvids }
+                },
+                onDone = {
+                    editMode = false
+                    selectedBvids = emptySet()
+                },
+            )
+        }
 
         Box(Modifier.weight(1f)) {
             val stage = when {
@@ -278,13 +340,35 @@ fun LibraryScreen(
                         state = state,
                         player = player,
                         listState = listState,
+                        editMode = editMode,
+                        selectedBvids = selectedBvids,
                         onPlay = onPlay,
                         onTogglePlay = onTogglePlay,
+                        onToggleSelect = { bvid ->
+                            selectedBvids = if (bvid in selectedBvids) {
+                                selectedBvids - bvid
+                            } else {
+                                selectedBvids + bvid
+                            }
+                        },
+                        onRequestRemove = { item -> pendingRemove = listOf(item) },
                         onLoadMore = onLoadMore,
                     )
                 }
             }
         }
+    }
+
+    if (pendingRemove.isNotEmpty()) {
+        RemoveConfirmDialog(
+            items = pendingRemove,
+            onConfirm = {
+                val targets = pendingRemove
+                pendingRemove = emptyList()
+                onRemoveTracks(targets)
+            },
+            onDismiss = { pendingRemove = emptyList() },
+        )
     }
 
     if (folderPickerOpen && state.folders.isNotEmpty()) {
@@ -313,6 +397,7 @@ private fun LibraryTopBar(
     user: UserInfo,
     demo: Boolean,
     searchOpen: Boolean,
+    onOpenBiliSearch: () -> Unit,
     onSearchToggle: () -> Unit,
     onAccountClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -346,6 +431,17 @@ private fun LibraryTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        OutlinedButton(
+            onClick = onOpenBiliSearch,
+            shape = RoundedCornerShape(2.dp),
+            border = BorderStroke(1.dp, BiliLine),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+            modifier = Modifier
+                .padding(end = 2.dp)
+                .height(30.dp),
+        ) {
+            Text("搜全站", color = BiliText, fontSize = 11.sp)
         }
         MotionIconButton(
             onClick = onSearchToggle,
@@ -414,7 +510,12 @@ private fun AccountAvatar(user: UserInfo, demo: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FolderHeader(state: LibraryUiState, onManageFolders: () -> Unit) {
+private fun FolderHeader(
+    state: LibraryUiState,
+    editMode: Boolean,
+    onToggleEdit: () -> Unit,
+    onManageFolders: () -> Unit,
+) {
     val motion = LocalMotion.current
     val hasFolders = state.folders.isNotEmpty()
     val subtitle = when {
@@ -477,6 +578,22 @@ private fun FolderHeader(state: LibraryUiState, onManageFolders: () -> Unit) {
                     color = BiliMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = (state.user.loggedIn || state.demo) && state.selectedFolderId != null && state.tracks.isNotEmpty(),
+            enter = fadeIn(motion.tween(200)),
+            exit = fadeOut(motion.tween(120)),
+        ) {
+            TextButton(
+                onClick = onToggleEdit,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = if (editMode) "完成" else "编辑",
+                    color = if (editMode) BiliPinkText else BiliText2,
+                    fontSize = 12.sp,
                 )
             }
         }
@@ -638,8 +755,12 @@ private fun TrackList(
     state: LibraryUiState,
     player: PlayerUiState,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    editMode: Boolean,
+    selectedBvids: Set<String>,
     onPlay: (Int) -> Unit,
     onTogglePlay: () -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onRequestRemove: (TrackItem) -> Unit,
     onLoadMore: () -> Unit,
 ) {
     val motion = LocalMotion.current
@@ -662,15 +783,26 @@ private fun TrackList(
         itemsIndexed(state.tracks, key = { _, item -> item.bvid }) { index, item ->
             val isCurrent = player.bvid == item.bvid
             val resolving = state.resolvingBvid == item.bvid
+            val isSelected = editMode && item.bvid in selectedBvids
             TrackRow(
                 item = item,
                 isCurrent = isCurrent,
                 isPlaying = isCurrent && player.isPlaying,
                 resolving = resolving,
+                editMode = editMode,
+                selected = isSelected,
+                canEdit = state.selectedFolderId != null,
                 onClick = {
                     haptics.tick()
-                    if (isCurrent && !resolving) onTogglePlay() else onPlay(index)
+                    if (editMode) {
+                        onToggleSelect(item.bvid)
+                    } else if (isCurrent && !resolving) {
+                        onTogglePlay()
+                    } else {
+                        onPlay(index)
+                    }
                 },
+                onRemove = { onRequestRemove(item) },
                 modifier = Modifier
                     .animateItem(
                         fadeInSpec = null,
@@ -721,13 +853,18 @@ private fun TrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     resolving: Boolean,
+    editMode: Boolean,
+    selected: Boolean,
+    canEdit: Boolean,
     onClick: () -> Unit,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotion.current
     val interactionSource = remember { MutableInteractionSource() }
+    var menuOpen by remember { mutableStateOf(false) }
     val background by animateColorAsState(
-        targetValue = if (isCurrent) BiliSelected else Color.Transparent,
+        targetValue = if (isCurrent || selected) BiliSelected else Color.Transparent,
         animationSpec = motion.tween(MotionTokens.Fast),
         label = "track-background",
     )
@@ -774,9 +911,21 @@ private fun TrackRow(
                 onClick = onClick,
             )
             .pressScale(interactionSource, pressedScale = 0.99f)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(start = 16.dp, end = if (editMode || !canEdit) 16.dp else 6.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (editMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onClick() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = BiliPink,
+                    uncheckedColor = BiliLineStrong,
+                    checkmarkColor = BiliOnPink,
+                ),
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
         CoverArt(
             item.cover,
             48.dp,
@@ -827,6 +976,165 @@ private fun TrackRow(
                 )
                 2 -> Box(Modifier.size(18.dp)) { PlayingBars(isPlaying) }
                 else -> Spacer(Modifier.size(18.dp))
+            }
+        }
+        if (!editMode && canEdit) {
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "更多操作",
+                        tint = BiliMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    modifier = Modifier.background(BiliPanel2),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("从收藏夹移除", color = BiliDanger) },
+                        onClick = {
+                            menuOpen = false
+                            onRemove()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditActionBar(
+    selectedCount: Int,
+    totalCount: Int,
+    removing: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onRemoveSelected: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Surface(
+        color = BiliPanel,
+        shape = RoundedCornerShape(0.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            HorizontalDivider(color = BiliLineSoft)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onToggleSelectAll,
+                    enabled = totalCount > 0 && !removing,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (totalCount > 0 && selectedCount == totalCount) "取消全选" else "全选",
+                        color = BiliText2,
+                        fontSize = 12.sp,
+                    )
+                }
+                Text(
+                    text = "已选 $selectedCount 项",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = BiliMuted,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 6.dp),
+                )
+                OutlinedButton(
+                    onClick = onRemoveSelected,
+                    enabled = selectedCount > 0 && !removing,
+                    shape = RoundedCornerShape(2.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectedCount > 0 && !removing) BiliDanger else BiliLine,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Text(
+                        text = if (removing) "移除中…" else "移除",
+                        color = if (selectedCount > 0 && !removing) BiliDanger else BiliMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onDone,
+                    enabled = !removing,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("完成", color = BiliPinkText, fontSize = 12.sp)
+                }
+            }
+            HorizontalDivider(color = BiliLineSoft)
+        }
+    }
+}
+
+@Composable
+private fun RemoveConfirmDialog(
+    items: List<TrackItem>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = if (items.size == 1) {
+        "从收藏夹移除视频"
+    } else {
+        "移除选中的 ${items.size} 个视频"
+    }
+    val message = if (items.size == 1) {
+        "确定将「${items.first().title.ifBlank { items.first().bvid }}」从当前收藏夹中移除吗？该操作会同步修改你的 B 站收藏夹。"
+    } else {
+        "确定将这 ${items.size} 个视频从当前收藏夹中移除吗？该操作会同步修改你的 B 站收藏夹。"
+    }
+    MotionDialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp),
+            color = BiliPanel2,
+            shape = RoundedCornerShape(0.dp),
+            border = BorderStroke(1.dp, BiliLine),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = BiliText)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BiliText2,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", color = BiliMuted)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onConfirm,
+                        shape = RoundedCornerShape(2.dp),
+                        border = BorderStroke(1.dp, BiliDanger),
+                    ) {
+                        Text("确认移除", color = BiliDanger)
+                    }
+                }
             }
         }
     }

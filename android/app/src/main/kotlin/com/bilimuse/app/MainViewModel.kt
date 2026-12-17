@@ -71,6 +71,31 @@ data class LibraryUiState(
     val loadingMore: Boolean = false,
     val resolvingBvid: String? = null,
     val search: String = "",
+    val removingFav: Boolean = false,
+    val error: String? = null,
+)
+
+data class BiliSearchUiState(
+    val query: String = "",
+    val submittedQuery: String = "",
+    val items: List<TrackItem> = emptyList(),
+    val page: Int = 1,
+    val total: Int = 0,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val resolvingBvid: String? = null,
+    val error: String? = null,
+)
+
+data class FavPickerUiState(
+    val track: TrackItem? = null,
+    val aid: Long = 0L,
+    val folders: List<Folder> = emptyList(),
+    val initialIds: Set<Long> = emptySet(),
+    val selectedIds: Set<Long> = emptySet(),
+    val loading: Boolean = false,
+    val saving: Boolean = false,
     val error: String? = null,
 )
 
@@ -101,6 +126,9 @@ data class LyricsUiState(
     val error: String = "",
 )
 
+/** 全站搜索试听队列用的虚拟收藏夹 ID。 */
+private const val SEARCH_FOLDER_ID = -2L
+
 /** 播放队列对应的收藏夹视图（收藏夹 + 搜索词），用于判断随机池是否同一批内容。 */
 private data class QueueSource(
     val folderId: Long,
@@ -109,7 +137,11 @@ private data class QueueSource(
     val totalHint: Int,
     val demo: Boolean,
 ) {
-    val key: String = if (demo) "demo:${keyword.lowercase()}" else "$folderId:${keyword.lowercase()}"
+    val key: String = when {
+        folderId == SEARCH_FOLDER_ID -> "search:${keyword.lowercase()}"
+        demo -> "demo:${keyword.lowercase()}"
+        else -> "$folderId:${keyword.lowercase()}"
+    }
     val scope: String = if (keyword.isEmpty()) "整个收藏夹" else "全部搜索结果"
 }
 
@@ -160,6 +192,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _library = MutableStateFlow(LibraryUiState())
     val library: StateFlow<LibraryUiState> = _library.asStateFlow()
+
+    private val _biliSearch = MutableStateFlow(BiliSearchUiState())
+    val biliSearch: StateFlow<BiliSearchUiState> = _biliSearch.asStateFlow()
+
+    private val _favPicker = MutableStateFlow(FavPickerUiState())
+    val favPicker: StateFlow<FavPickerUiState> = _favPicker.asStateFlow()
 
     private val _shufflePool = MutableStateFlow(ShufflePoolState())
     val shufflePool: StateFlow<ShufflePoolState> = _shufflePool.asStateFlow()
@@ -219,7 +257,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var tracksJob: Job? = null
     private var searchJob: Job? = null
+    private var biliSearchJob: Job? = null
     private var playJob: Job? = null
+    private val demoFolderBvids = DemoData.tracks.map { it.bvid }.toMutableList()
 
     /** 当前播放队列来自哪个收藏夹视图；开启随机时按它补全整个收藏夹。 */
     private var queueSource: QueueSource? = null
@@ -328,6 +368,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         tracksJob?.cancel()
         searchJob?.cancel()
+        biliSearchJob?.cancel()
         playJob?.cancel()
         bili.logout()
         runCatching { WebCookieStore.clear {} }
@@ -335,6 +376,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         registry.closeAll()
         player.stopAndClear()
         resetQueuePreparation()
+        _biliSearch.value = BiliSearchUiState()
+        _favPicker.value = FavPickerUiState()
         _library.update {
             LibraryUiState(
                 loading = false,
@@ -351,11 +394,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             registry.setDemoMode(true)
             player.stopAndClear()
             resetQueuePreparation()
+            demoFolderBvids.clear()
+            demoFolderBvids.addAll(DemoData.tracks.map { it.bvid })
             _library.update {
                 it.copy(
                     demo = true,
                     user = bili.session.public(),
-                    folders = listOf(DemoData.folder),
+                    folders = listOf(DemoData.folder.copy(count = demoFolderBvids.size)),
                     selectedFolderId = null,
                     tracks = emptyList(),
                     loading = false,
@@ -395,7 +440,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadFolders() {
         if (registry.demoMode) {
-            applyFolderVisibility(listOf(DemoData.folder))
+            applyFolderVisibility(listOf(DemoData.folder.copy(count = demoFolderBvids.size)))
             return
         }
         try {
@@ -629,8 +674,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         size: Int = PAGE_SIZE,
     ): FolderPage {
         if (registry.demoMode) {
+            val active = demoFolderBvids.toSet()
             val items = DemoData.trackItems().filter {
-                keyword.isEmpty() || it.title.lowercase().contains(keyword.lowercase())
+                it.bvid in active &&
+                    (keyword.isEmpty() || it.title.lowercase().contains(keyword.lowercase()))
             }
             return FolderPage(
                 title = DemoData.folder.title,
@@ -678,6 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // 队列来源在 play() 里记录；ViewModel 重建后没有来源时不贸然把别的收藏夹补进来。
         val source = queueSource ?: return
         if (source.folderId <= 0L && !source.demo) return
+        if (source.folderId == SEARCH_FOLDER_ID) return
         prepareFullQueue(source)
     }
 
@@ -910,6 +958,332 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setShuffle(enabled: Boolean) {
         player.setShuffle(enabled)
         onShuffleChanged(enabled)
+    }
+
+    // ------------------------------------------------------------------ 全站搜索与收藏编辑
+
+    fun updateBiliSearchQuery(text: String) {
+        _biliSearch.update { it.copy(query = text) }
+    }
+
+    fun clearBiliSearch() {
+        biliSearchJob?.cancel()
+        _biliSearch.value = BiliSearchUiState()
+    }
+
+    fun submitBiliSearch(rawQuery: String = _biliSearch.value.query) {
+        val kw = rawQuery.trim()
+        _biliSearch.update {
+            it.copy(
+                query = rawQuery,
+                submittedQuery = kw,
+                items = emptyList(),
+                page = 1,
+                total = 0,
+                hasMore = false,
+                loading = kw.isNotEmpty(),
+                loadingMore = false,
+                error = null,
+            )
+        }
+        biliSearchJob?.cancel()
+        if (kw.isEmpty()) return
+        biliSearchJob = viewModelScope.launch {
+            try {
+                val page = fetchBiliSearchPage(kw, page = 1)
+                _biliSearch.update {
+                    it.copy(
+                        items = page.items,
+                        page = page.page,
+                        total = page.total,
+                        hasMore = page.hasMore,
+                        loading = false,
+                        error = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _biliSearch.update {
+                    it.copy(loading = false, error = e.message ?: "搜索失败")
+                }
+            }
+        }
+    }
+
+    fun loadMoreBiliSearch() {
+        val state = _biliSearch.value
+        if (state.submittedQuery.isEmpty() || !state.hasMore || state.loading || state.loadingMore) {
+            return
+        }
+        _biliSearch.update { it.copy(loadingMore = true, error = null) }
+        biliSearchJob = viewModelScope.launch {
+            try {
+                val nextPage = state.page + 1
+                val page = fetchBiliSearchPage(state.submittedQuery, page = nextPage)
+                _biliSearch.update { current ->
+                    val merged = (current.items + page.items).distinctBy { it.bvid }
+                    current.copy(
+                        items = merged,
+                        page = page.page,
+                        total = if (page.total > 0) page.total else current.total,
+                        hasMore = page.hasMore,
+                        loadingMore = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _biliSearch.update {
+                    it.copy(loadingMore = false, error = e.message ?: "加载失败")
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchBiliSearchPage(keyword: String, page: Int): com.bilimuse.app.data.SearchPage {
+        if (registry.demoMode) {
+            val lower = keyword.lowercase()
+            val matched = DemoData.trackItems().filter {
+                lower in it.title.lowercase() ||
+                    lower in it.upper.lowercase() ||
+                    lower in it.intro.lowercase()
+            }
+            return com.bilimuse.app.data.SearchPage(
+                items = matched,
+                page = 1,
+                numPages = if (matched.isNotEmpty()) 1 else 0,
+                total = matched.size,
+                hasMore = false,
+            )
+        }
+        return bili.searchVideos(keyword, page = page, size = 20)
+    }
+
+    fun playSearchResult(index: Int) {
+        val items = _biliSearch.value.items
+        if (index !in items.indices) return
+        val track = items[index]
+        val source = QueueSource(
+            folderId = SEARCH_FOLDER_ID,
+            title = "全站搜索",
+            keyword = _biliSearch.value.submittedQuery,
+            totalHint = items.size,
+            demo = registry.demoMode,
+        )
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            _biliSearch.update { it.copy(resolvingBvid = track.bvid) }
+            try {
+                registry.resolve(track.bvid, track.title)
+                _biliSearch.update { it.copy(resolvingBvid = null) }
+                _library.update { it.copy(playingFolderId = null) }
+                queueSource = source
+                _queueMeta.value = QueueMeta(
+                    key = source.key,
+                    scope = "当前搜索结果",
+                    totalHint = items.size,
+                    full = !_biliSearch.value.hasMore,
+                )
+                player.playQueue(items, index)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotLoggedInException) {
+                _biliSearch.update { it.copy(resolvingBvid = null) }
+                _library.update { it.copy(user = UserInfo()) }
+                _messages.tryEmit("登录已失效，请重新扫码")
+                _needLogin.tryEmit(Unit)
+            } catch (e: Exception) {
+                _biliSearch.update { it.copy(resolvingBvid = null) }
+                _messages.tryEmit(e.message ?: "解析音轨失败")
+            }
+        }
+    }
+
+    fun openFavPicker(track: TrackItem) {
+        if (!registry.demoMode && !bili.loggedIn) {
+            _messages.tryEmit("请先登录 B 站账号")
+            _needLogin.tryEmit(Unit)
+            return
+        }
+        _favPicker.value = FavPickerUiState(
+            track = track,
+            aid = track.aid,
+            loading = true,
+        )
+        viewModelScope.launch {
+            try {
+                if (registry.demoMode) {
+                    val folder = DemoData.folder.copy(
+                        count = demoFolderBvids.size,
+                        favState = if (track.bvid in demoFolderBvids) 1 else 0,
+                    )
+                    val initial = if (folder.favState == 1) setOf(folder.id) else emptySet()
+                    _favPicker.update {
+                        if (it.track?.bvid != track.bvid) it
+                        else it.copy(
+                            aid = track.aid,
+                            folders = listOf(folder),
+                            initialIds = initial,
+                            selectedIds = initial,
+                            loading = false,
+                        )
+                    }
+                    return@launch
+                }
+                val aid = if (track.aid > 0L) track.aid else bili.resolveAid(track.bvid)
+                val folders = bili.foldersForVideo(aid, track.mediaType)
+                val initial = folders.filter { it.favState == 1 }.map { it.id }.toSet()
+                _favPicker.update {
+                    if (it.track?.bvid != track.bvid) it
+                    else it.copy(
+                        aid = aid,
+                        folders = folders,
+                        initialIds = initial,
+                        selectedIds = initial,
+                        loading = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotLoggedInException) {
+                _favPicker.value = FavPickerUiState()
+                _library.update { it.copy(user = UserInfo()) }
+                _messages.tryEmit("登录已失效，请重新扫码")
+                _needLogin.tryEmit(Unit)
+            } catch (e: Exception) {
+                _favPicker.update {
+                    if (it.track?.bvid != track.bvid) it
+                    else it.copy(loading = false, error = e.message ?: "读取收藏夹失败")
+                }
+            }
+        }
+    }
+
+    fun toggleFavPickerFolder(folderId: Long) {
+        _favPicker.update { current ->
+            if (current.loading || current.saving) return@update current
+            val next = current.selectedIds.toMutableSet()
+            if (!next.add(folderId)) next.remove(folderId)
+            current.copy(selectedIds = next)
+        }
+    }
+
+    fun dismissFavPicker() {
+        _favPicker.value = FavPickerUiState()
+    }
+
+    fun saveFavPicker() {
+        val current = _favPicker.value
+        val track = current.track ?: return
+        if (current.loading || current.saving) return
+        val addIds = (current.selectedIds - current.initialIds).toList()
+        val delIds = (current.initialIds - current.selectedIds).toList()
+        if (addIds.isEmpty() && delIds.isEmpty()) {
+            dismissFavPicker()
+            _messages.tryEmit("收藏夹未改动")
+            return
+        }
+        _favPicker.update { it.copy(saving = true, error = null) }
+        viewModelScope.launch {
+            try {
+                if (registry.demoMode) {
+                    if (DemoData.folder.id in addIds && track.bvid !in demoFolderBvids) {
+                        demoFolderBvids.add(track.bvid)
+                    }
+                    if (DemoData.folder.id in delIds) {
+                        demoFolderBvids.remove(track.bvid)
+                    }
+                } else {
+                    val aid = if (current.aid > 0L) current.aid else bili.resolveAid(track.bvid)
+                    bili.dealFavResource(aid, addIds, delIds, track.mediaType)
+                }
+                val touched = (addIds + delIds).toSet()
+                fullTracksCache.keys.removeAll { key ->
+                    val fid = key.substringBefore(':').toLongOrNull()
+                    fid != null && fid in touched
+                }
+                if (registry.demoMode) {
+                    fullTracksCache.clear()
+                }
+                dismissFavPicker()
+                loadFolders()
+                val lib = _library.value
+                val activeFid = lib.selectedFolderId
+                if (activeFid != null && activeFid in touched) {
+                    selectFolder(activeFid, lib.folderTitle, force = true)
+                }
+                _messages.tryEmit("收藏夹已更新")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotLoggedInException) {
+                dismissFavPicker()
+                _library.update { it.copy(user = UserInfo()) }
+                _messages.tryEmit("登录已失效，请重新扫码")
+                _needLogin.tryEmit(Unit)
+            } catch (e: Exception) {
+                _favPicker.update {
+                    it.copy(saving = false, error = e.message ?: "更新收藏夹失败")
+                }
+            }
+        }
+    }
+
+    fun removeFromCurrentFolder(tracks: List<TrackItem>) {
+        val lib = _library.value
+        val fid = lib.selectedFolderId ?: return
+        val targets = tracks.filter { it.bvid.isNotBlank() }
+        if (targets.isEmpty() || lib.removingFav) return
+        _library.update { it.copy(removingFav = true) }
+        viewModelScope.launch {
+            try {
+                val removedCount = if (registry.demoMode) {
+                    var count = 0
+                    for (t in targets) {
+                        if (demoFolderBvids.remove(t.bvid)) count += 1
+                    }
+                    count
+                } else {
+                    val pairs = targets.map { t ->
+                        val aid = if (t.aid > 0L) t.aid else bili.resolveAid(t.bvid)
+                        aid to t.mediaType
+                    }
+                    bili.batchDelFavResources(fid, pairs)
+                }
+                val removedBvids = targets.map { it.bvid }.toSet()
+                fullTracksCache.keys.removeAll { key ->
+                    key.startsWith("$fid:") || key.startsWith("demo:")
+                }
+                _library.update { state ->
+                    val remaining = state.tracks.filterNot { it.bvid in removedBvids }
+                    val newTotal = if (state.search.isBlank()) {
+                        maxOf(remaining.size, state.total - removedCount)
+                    } else {
+                        remaining.size
+                    }
+                    val updateFolder = { f: Folder ->
+                        if (f.id == fid) f.copy(count = maxOf(0, f.count - removedCount)) else f
+                    }
+                    state.copy(
+                        tracks = remaining,
+                        total = newTotal,
+                        folders = state.folders.map(updateFolder),
+                        allFolders = state.allFolders.map(updateFolder),
+                        removingFav = false,
+                    )
+                }
+                _messages.tryEmit("已从收藏夹移除 $removedCount 个视频")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotLoggedInException) {
+                _library.update { it.copy(removingFav = false, user = UserInfo()) }
+                _messages.tryEmit("登录已失效，请重新扫码")
+                _needLogin.tryEmit(Unit)
+            } catch (e: Exception) {
+                _library.update { it.copy(removingFav = false) }
+                _messages.tryEmit("移除失败：${e.message ?: "网络错误"}")
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 设置
