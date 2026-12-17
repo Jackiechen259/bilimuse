@@ -44,7 +44,7 @@ def atomic_write_text(
         raise
 
 APP_NAME = "bilimuse"
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 THEMES = ("ink", "paper", "cream")
 
 
