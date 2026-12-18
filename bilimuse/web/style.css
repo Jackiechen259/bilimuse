@@ -323,10 +323,10 @@ kbd {
   place-items: center;
   border-radius: var(--radius-md);
   background: var(--accent);
-  color: var(--on-accent);
+  color: #ffffff;
   box-shadow: var(--shadow-accent);
 }
-.brand .logo svg { width: 21px; height: 21px; }
+.brand .logo svg { width: 100%; height: 100%; }
 .brand-copy { min-width: 0; }
 .brand h1 {
   margin: 0;
@@ -1867,10 +1867,10 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent-strong); out
   place-items: center;
   border-radius: var(--radius-md);
   background: var(--accent);
-  color: var(--on-accent);
+  color: #ffffff;
   box-shadow: var(--shadow-accent);
 }
-.settings-brand-mark svg { width: 18px; height: 18px; }
+.settings-brand-mark svg { width: 100%; height: 100%; }
 .settings-brand-copy strong { display: block; font-size: 13px; font-weight: 700; }
 .settings-brand-copy span { display: block; margin-top: 1px; font-size: 10px; color: var(--muted); }
 .settings-nav { display: flex; flex-direction: column; gap: 2px; margin-top: 28px; }
@@ -2353,10 +2353,10 @@ input[type="range"]:focus-visible { outline: 2px solid var(--accent-strong); out
   place-items: center;
   border-radius: var(--radius-md);
   background: var(--accent);
-  color: var(--on-accent);
+  color: #ffffff;
   box-shadow: var(--shadow-accent);
 }
-.about-mark svg { width: 21px; height: 21px; }
+.about-mark svg { width: 100%; height: 100%; }
 .about-hero-copy { flex: 1; min-width: 0; }
 .about-hero-copy h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .about-hero-copy p { margin: 3px 0 0; color: var(--muted); font-size: 10.5px; }
@@ -2586,7 +2586,7 @@ html.is-windows .np-header { padding-right: 6px; }
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 26%;
+  width: 34%;
   transform: translate(-50%, -50%);
   opacity: 0.7;
 }

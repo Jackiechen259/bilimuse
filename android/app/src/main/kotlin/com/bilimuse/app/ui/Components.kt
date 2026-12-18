@@ -679,22 +679,17 @@ fun SkeletonRow() {
 fun BrandLogo(size: Dp = 40.dp) {
     Surface(
         modifier = Modifier.size(size),
-        shape = RoundedCornerShape(BiliRadius.Sm),
+        shape = RoundedCornerShape(percent = 22),
         color = BiliPink,
         shadowElevation = BiliElevation.Card,
         tonalElevation = 0.dp,
     ) {
-        Box(
+        Icon(
+            painter = painterResource(R.drawable.ic_brand_mark),
+            contentDescription = null,
+            tint = Color.White,
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "♪",
-                color = BiliOnPink,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.5f).sp,
-            )
-        }
+        )
     }
 }
 

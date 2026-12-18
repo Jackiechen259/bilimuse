@@ -1,30 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108" role="img" aria-label="BiliMuse">
-  <defs>
-    <linearGradient id="bm-tile" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FB7299"/>
-      <stop offset="0.5" stop-color="#A55EEA"/>
-      <stop offset="1" stop-color="#00AEEC"/>
-    </linearGradient>
-    <linearGradient id="bm-disc" x1="54" y1="22.5" x2="54" y2="85.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#14192A"/>
-      <stop offset="1" stop-color="#06080E"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108" fill="none" role="img" aria-label="BiliMuse">
+  <!-- 粉红实底：#FB7299 -->
+  <rect width="108" height="108" rx="24" fill="#FB7299"/>
 
-  <!-- 唱片封套：B 站粉 → 紫 → 蓝 -->
-  <rect width="108" height="108" rx="24" fill="url(#bm-tile)"/>
-
-  <!-- 黑胶唱片 -->
-  <circle cx="54" cy="54" r="31.5" fill="url(#bm-disc)"/>
-  <circle cx="54" cy="54" r="27" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="0.65"/>
-  <circle cx="54" cy="54" r="23.6" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="0.65"/>
-
-  <!-- 连杠八分音符 -->
-  <g transform="translate(-0.5 1)">
-    <ellipse cx="43.5" cy="66" rx="9.4" ry="7.1" transform="rotate(-20 43.5 66)" fill="#F5F7FF"/>
-    <ellipse cx="64" cy="62" rx="9.4" ry="7.1" transform="rotate(-20 64 62)" fill="#F5F7FF"/>
-    <rect x="48.4" y="34" width="5.2" height="32" rx="2.6" fill="#F5F7FF"/>
-    <rect x="69" y="30.2" width="5.2" height="32" rx="2.6" fill="#F5F7FF"/>
-    <path d="M48.4 34 L74.2 30.2 L74.2 37 L48.4 40.8 Z" fill="#F5F7FF"/>
+  <!-- 白色小电视 + 音符 -->
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M35.5,20.5 L46,33.5" stroke-width="6.6"/>
+    <path d="M72.5,20.5 L62,33.5" stroke-width="6.6"/>
+    <path d="M32,35 H76 A13,13 0 0 1 89,48 V72 A13,13 0 0 1 76,85 H32 A13,13 0 0 1 19,72 V48 A13,13 0 0 1 32,35 Z" stroke-width="7.0"/>
+  </g>
+  <g fill="#FFFFFF">
+    <ellipse cx="44.2" cy="69.2" rx="5.6" ry="4.2" transform="rotate(-18 44.2 69.2)"/>
+    <ellipse cx="63.6" cy="66.2" rx="5.6" ry="4.2" transform="rotate(-18 63.6 66.2)"/>
+    <path d="M45.8,49.5 H49.7 V69.0 H45.8 Z"/>
+    <path d="M65.2,46.5 H69.1 V66.0 H65.2 Z"/>
+    <path d="M45.8,50.4 Q45.8,48.4 47.8,48.1 L67.1,45.1 Q69.1,44.8 69.1,46.8 V50.6 L45.8,54.2 Z"/>
   </g>
 </svg>

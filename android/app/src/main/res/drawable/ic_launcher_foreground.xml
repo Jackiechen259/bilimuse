@@ -2,10 +2,9 @@
 <!--
   自适应图标前景：与 assets/branding/bilimuse-icon.svg 共用 108×108 坐标。
   整体缩放 2/3 是为了适配自适应图标 72dp 的可见安全区，
-  这样在启动器里看到的唱片/音符比例与桌面版一致。
+  这样在启动器里看到的小电视/音符比例与桌面版一致。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
@@ -17,63 +16,53 @@
         android:scaleX="0.6667"
         android:scaleY="0.6667">
 
-        <!-- 黑胶唱片 -->
-        <path android:pathData="M54,54 m-31.5,0 a31.5,31.5 0 1,0 63,0 a31.5,31.5 0 1,0 -63,0">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="54"
-                    android:startY="22.5"
-                    android:endX="54"
-                    android:endY="85.5"
-                    android:startColor="#14192A"
-                    android:endColor="#06080E" />
-            </aapt:attr>
-        </path>
-
-        <!-- 唱片纹路 -->
+        <!-- 白色小电视天线与机身 -->
         <path
-            android:pathData="M54,54 m-27,0 a27,27 0 1,0 54,0 a27,27 0 1,0 -54,0"
+            android:pathData="M35.5,20.5 L46,33.5"
             android:fillColor="#00000000"
             android:strokeColor="#FFFFFF"
-            android:strokeAlpha="0.09"
-            android:strokeWidth="0.65" />
+            android:strokeWidth="6.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
         <path
-            android:pathData="M54,54 m-23.6,0 a23.6,23.6 0 1,0 47.2,0 a23.6,23.6 0 1,0 -47.2,0"
+            android:pathData="M72.5,20.5 L62,33.5"
             android:fillColor="#00000000"
             android:strokeColor="#FFFFFF"
-            android:strokeAlpha="0.09"
-            android:strokeWidth="0.65" />
+            android:strokeWidth="6.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M32,35 H76 A13,13 0 0 1 89,48 V72 A13,13 0 0 1 76,85 H32 A13,13 0 0 1 19,72 V48 A13,13 0 0 1 32,35 Z"
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="7.0"
+            android:strokeLineJoin="round" />
 
-        <!-- 连杠八分音符 -->
+        <!-- 屏幕内连杠八分音符 -->
         <group
-            android:translateX="-0.5"
-            android:translateY="1">
-            <group
-                android:pivotX="43.5"
-                android:pivotY="66"
-                android:rotation="-20">
-                <path
-                    android:pathData="M34.1,66 a9.4,7.1 0 1,0 18.8,0 a9.4,7.1 0 1,0 -18.8,0"
-                    android:fillColor="#F5F7FF" />
-            </group>
-            <group
-                android:pivotX="64"
-                android:pivotY="62"
-                android:rotation="-20">
-                <path
-                    android:pathData="M54.6,62 a9.4,7.1 0 1,0 18.8,0 a9.4,7.1 0 1,0 -18.8,0"
-                    android:fillColor="#F5F7FF" />
-            </group>
+            android:pivotX="44.2"
+            android:pivotY="69.2"
+            android:rotation="-18">
             <path
-                android:pathData="M48.4,36.6 a2.6,2.6 0 0 1 5.2,0 v26.8 a2.6,2.6 0 0 1 -5.2,0 z"
-                android:fillColor="#F5F7FF" />
-            <path
-                android:pathData="M69,32.8 a2.6,2.6 0 0 1 5.2,0 v26.8 a2.6,2.6 0 0 1 -5.2,0 z"
-                android:fillColor="#F5F7FF" />
-            <path
-                android:pathData="M48.4,34 L74.2,30.2 L74.2,37 L48.4,40.8 Z"
-                android:fillColor="#F5F7FF" />
+                android:pathData="M38.6,69.2 a5.6,4.2 0 1,0 11.2,0 a5.6,4.2 0 1,0 -11.2,0"
+                android:fillColor="#FFFFFF" />
         </group>
+        <group
+            android:pivotX="63.6"
+            android:pivotY="66.2"
+            android:rotation="-18">
+            <path
+                android:pathData="M58.0,66.2 a5.6,4.2 0 1,0 11.2,0 a5.6,4.2 0 1,0 -11.2,0"
+                android:fillColor="#FFFFFF" />
+        </group>
+        <path
+            android:pathData="M45.8,49.5 H49.7 V69.0 H45.8 Z"
+            android:fillColor="#FFFFFF" />
+        <path
+            android:pathData="M65.2,46.5 H69.1 V66.0 H65.2 Z"
+            android:fillColor="#FFFFFF" />
+        <path
+            android:pathData="M45.8,50.4 Q45.8,48.4 47.8,48.1 L67.1,45.1 Q69.1,44.8 69.1,46.8 V50.6 L45.8,54.2 Z"
+            android:fillColor="#FFFFFF" />
     </group>
 </vector>

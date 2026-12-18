@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用内全尺寸品牌标志：与 assets/branding/bilimuse-mark.svg 共用 108×108 坐标。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M35.5,20.5 L46,33.5"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M72.5,20.5 L62,33.5"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M32,35 H76 A13,13 0 0 1 89,48 V72 A13,13 0 0 1 76,85 H32 A13,13 0 0 1 19,72 V48 A13,13 0 0 1 32,35 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="7.0"
+        android:strokeLineJoin="round" />
+
+    <group
+        android:pivotX="44.2"
+        android:pivotY="69.2"
+        android:rotation="-18">
+        <path
+            android:pathData="M38.6,69.2 a5.6,4.2 0 1,0 11.2,0 a5.6,4.2 0 1,0 -11.2,0"
+            android:fillColor="#FFFFFF" />
+    </group>
+    <group
+        android:pivotX="63.6"
+        android:pivotY="66.2"
+        android:rotation="-18">
+        <path
+            android:pathData="M58.0,66.2 a5.6,4.2 0 1,0 11.2,0 a5.6,4.2 0 1,0 -11.2,0"
+            android:fillColor="#FFFFFF" />
+    </group>
+    <path
+        android:pathData="M45.8,49.5 H49.7 V69.0 H45.8 Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M65.2,46.5 H69.1 V66.0 H65.2 Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M45.8,50.4 Q45.8,48.4 47.8,48.1 L67.1,45.1 Q69.1,44.8 69.1,46.8 V50.6 L45.8,54.2 Z"
+        android:fillColor="#FFFFFF" />
+</vector>
