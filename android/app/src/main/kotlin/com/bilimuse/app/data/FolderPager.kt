@@ -14,6 +14,80 @@ internal const val FULL_PAGE_GAP_MS = 100L
 /** 连续多少个空页后停止；用于跳过整页都是失效稿件、被过滤成空页的情况。 */
 internal const val FULL_MAX_EMPTY_PAGES = 3
 
+/** 增量翻页结果：`lastPage` 是实际请求到的最后一页（可能跳过了若干空页）。 */
+internal data class NextPageResult(
+    val items: List<TrackItem>,
+    val lastPage: Int,
+    val hasMore: Boolean,
+    val total: Int,
+    val title: String,
+)
+
+/**
+ * 从 [startPage] 开始拉下一页的新曲目，供列表向下滚动自动续载使用。
+ *
+ * - 按 [existingIds] 和页内重复去重，保留接口顺序；
+ * - 整页被过滤成空（全是失效稿件）时继续往后翻，最多连续跳过 [maxEmptyPages] 页；
+ * - 接口返回非空但去重后没有任何新曲目时立即停止（防止接口忽略 pn 导致死循环）；
+ * - 接口说没有更多时停止。
+ */
+internal suspend fun loadNextFreshPage(
+    startPage: Int,
+    existingIds: Set<String>,
+    maxEmptyPages: Int = FULL_MAX_EMPTY_PAGES,
+    fetch: suspend (page: Int) -> FolderPage,
+): NextPageResult {
+    val emptyLimit = maxEmptyPages.coerceAtLeast(1)
+    val seen = existingIds.toMutableSet()
+    var page = startPage.coerceAtLeast(1)
+    var emptyPages = 0
+    var total = 0
+    var title = ""
+    while (true) {
+        val result = fetch(page)
+        if (result.total > 0) total = result.total
+        if (result.title.isNotBlank()) title = result.title
+
+        val fresh = ArrayList<TrackItem>()
+        for (item in result.items) {
+            if (item.bvid.isBlank()) continue
+            if (seen.add(item.bvid)) fresh += item
+        }
+
+        if (fresh.isNotEmpty()) {
+            return NextPageResult(
+                items = fresh,
+                lastPage = page,
+                hasMore = result.hasMore,
+                total = total,
+                title = title,
+            )
+        }
+
+        if (!result.hasMore || result.items.isNotEmpty()) {
+            return NextPageResult(
+                items = emptyList(),
+                lastPage = page,
+                hasMore = false,
+                total = total,
+                title = title,
+            )
+        }
+
+        emptyPages++
+        if (emptyPages >= emptyLimit) {
+            return NextPageResult(
+                items = emptyList(),
+                lastPage = page,
+                hasMore = false,
+                total = total,
+                title = title,
+            )
+        }
+        page++
+    }
+}
+
 /**
  * 把一个分页接口从头翻到尾，拿到「整个收藏夹」或「全部搜索结果」。
  *

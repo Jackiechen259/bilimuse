@@ -11,6 +11,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -234,7 +236,9 @@ private fun QueueList(
     // 打开面板时把当前曲目滚进视野；之后只在当前曲目滚出视野时跟随，
     // 用户手动翻看其他位置时不打扰。随机播放切换顺序时 items 会整体换一份，
     // 这里跟着重新定位当前曲目。
-    LaunchedEffect(state.items, state.currentIndex) {
+    // 注意不要把 state.items 放进 key：在底部自动加载下一页只是追加条目，
+    // 不应把用户强行弹回当前播放曲目。
+    LaunchedEffect(state.currentIndex, state.shuffle, state.items.isNotEmpty()) {
         val index = state.currentIndex
         if (index !in state.items.indices) return@LaunchedEffect
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -245,6 +249,21 @@ private fun QueueList(
             else listState.animateScrollToItem(target)
         }
     }
+
+    AutoLoadMoreEffect(
+        listState = listState,
+        dataItemCount = state.items.size,
+        hasMore = state.canLoadMore,
+        loadingMore = state.loadingMore,
+        hasError = state.loadMoreError != null,
+        onLoadMore = onLoadMore,
+        prefetchBuffer = 10,
+    )
+    CoverPrefetchEffect(
+        listState = listState,
+        items = state.items,
+        coverSize = 42.dp,
+    )
 
     LazyColumn(
         state = listState,
@@ -388,26 +407,47 @@ private fun QueueFooter(state: PlayQueueUiState, onLoadMore: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 44.dp)
             .padding(top = 6.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         when {
-            state.canLoadMore -> TextButton(
-                onClick = onLoadMore,
-                enabled = !state.loadingMore,
+            state.canLoadMore && state.loadMoreError != null -> Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = state.loadMoreError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BiliDanger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(4.dp))
+                TextButton(
+                    onClick = onLoadMore,
+                    enabled = !state.loadingMore,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("重试", color = BiliPinkText, fontSize = 12.sp)
+                }
+            }
+            state.canLoadMore -> Box(
+                Modifier.height(32.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 if (state.loadingMore) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        color = BiliPinkText,
+                        modifier = Modifier.size(18.dp),
+                        color = BiliMuted,
                         strokeWidth = 2.dp,
                     )
-                    Spacer(Modifier.width(8.dp))
                 }
-                Text(
-                    text = if (state.loadingMore) "正在加载下一页…" else "加载下一页",
-                    color = if (state.loadingMore) BiliMuted else BiliPinkText,
-                )
             }
             state.preparing -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(

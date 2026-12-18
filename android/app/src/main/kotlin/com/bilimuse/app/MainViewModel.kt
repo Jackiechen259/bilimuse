@@ -28,6 +28,7 @@ import com.bilimuse.app.data.TrackItem
 import com.bilimuse.app.data.UserInfo
 import com.bilimuse.app.data.WebCookieStore
 import com.bilimuse.app.data.loadAllFolderTracks
+import com.bilimuse.app.data.loadNextFreshPage
 import com.bilimuse.app.data.update.UpdateUiState
 import com.bilimuse.app.player.PlayQueueUiState
 import com.bilimuse.app.player.PlayerController
@@ -69,6 +70,8 @@ data class LibraryUiState(
     val page: Int = 1,
     val loadingTracks: Boolean = false,
     val loadingMore: Boolean = false,
+    /** 仅记录「加载更多」失败；不污染首屏 error，避免列表顶部跳动。 */
+    val loadMoreError: String? = null,
     val resolvingBvid: String? = null,
     val search: String = "",
     val removingFav: Boolean = false,
@@ -84,6 +87,8 @@ data class BiliSearchUiState(
     val hasMore: Boolean = false,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
+    /** 加载更多失败时的底部错误；首屏搜索失败仍放在 [error]。 */
+    val loadMoreError: String? = null,
     val resolvingBvid: String? = null,
     val error: String? = null,
 )
@@ -233,6 +238,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             hasMore = !queueState.shuffle && sameView && !meta.full && libraryState.hasMore,
             loadingMore = sameView && libraryState.loadingMore,
+            loadMoreError = if (sameView) libraryState.loadMoreError else null,
             preparing = queueState.shuffle && poolState.preparing,
         )
     }.stateIn(
@@ -487,6 +493,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     loading = false,
                     loadingTracks = false,
                     loadingMore = false,
+                    loadMoreError = null,
                     search = "",
                     error = null,
                 )
@@ -556,6 +563,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 hasMore = false,
                 loadingTracks = true,
                 loadingMore = false,
+                loadMoreError = null,
                 resolvingBvid = null,
                 search = "",
                 error = null,
@@ -567,7 +575,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onSearchChange(text: String) {
-        _library.update { it.copy(search = text) }
+        _library.update { it.copy(search = text, loadMoreError = null) }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             delay(350)
@@ -575,7 +583,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val id = state.selectedFolderId ?: return@launch
             tracksJob?.cancel()
             _library.update {
-                it.copy(tracks = emptyList(), loadingTracks = true, page = 1, hasMore = false)
+                it.copy(
+                    tracks = emptyList(),
+                    loadingTracks = true,
+                    page = 1,
+                    hasMore = false,
+                    loadMoreError = null,
+                )
             }
             loadPage(id, state.folderTitle, page = 1, keyword = text.trim(), append = false)
         }
@@ -585,7 +599,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val state = _library.value
         val id = state.selectedFolderId ?: return
         if (!state.hasMore || state.loadingTracks || state.loadingMore) return
-        _library.update { it.copy(loadingMore = true) }
+        _library.update { it.copy(loadingMore = true, loadMoreError = null) }
         tracksJob = viewModelScope.launch {
             loadPage(
                 folderId = id,
@@ -614,41 +628,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         keyword: String,
         append: Boolean,
     ) {
-        val result = try {
-            fetchTracks(folderId, title, page, keyword)
+        val next = try {
+            val existingIds = if (append) {
+                _library.value.tracks.map { it.bvid }.toSet()
+            } else {
+                emptySet()
+            }
+            loadNextFreshPage(
+                startPage = page,
+                existingIds = existingIds,
+                fetch = { pageNumber -> fetchTracks(folderId, title, pageNumber, keyword) },
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: NotLoggedInException) {
+            val message = "登录已失效，请重新扫码"
             _library.update {
                 it.copy(
                     loadingTracks = false,
                     loadingMore = false,
                     user = UserInfo(),
-                    error = "登录已失效，请重新扫码",
+                    error = if (append) it.error else message,
+                    loadMoreError = if (append) message else null,
                 )
             }
             _needLogin.tryEmit(Unit)
             return
         } catch (e: Exception) {
+            val message = e.message ?: "加载失败"
             _library.update {
                 it.copy(
                     loadingTracks = false,
                     loadingMore = false,
-                    error = e.message ?: "加载失败",
+                    error = if (append) it.error else message,
+                    loadMoreError = if (append) message else null,
                 )
             }
             return
         }
         _library.update { state ->
-            val items = if (append) state.tracks + result.items else result.items
+            val items = if (append) state.tracks + next.items else next.items
+            val merged = items.distinctBy { it.bvid }
             state.copy(
-                tracks = items.distinctBy { it.bvid },
-                total = if (result.total > 0) result.total else items.size,
-                hasMore = result.hasMore,
-                page = page,
+                tracks = merged,
+                total = when {
+                    next.total > 0 -> next.total
+                    append && state.total > 0 -> state.total
+                    else -> merged.size
+                },
+                hasMore = next.hasMore,
+                page = next.lastPage,
                 loadingTracks = false,
                 loadingMore = false,
-                folderTitle = result.title.ifBlank { title },
+                loadMoreError = null,
+                folderTitle = next.title.ifBlank { title },
                 error = null,
             )
         }
@@ -661,7 +694,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "$folderId:${keyword.lowercase()}"
             }
             if (queueSource?.key == key && player.queueSize() > 0) {
-                player.appendToQueue(result.items)
+                player.appendToQueue(next.items)
             }
         }
     }
@@ -983,6 +1016,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 hasMore = false,
                 loading = kw.isNotEmpty(),
                 loadingMore = false,
+                loadMoreError = null,
                 error = null,
             )
         }
@@ -1016,26 +1050,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (state.submittedQuery.isEmpty() || !state.hasMore || state.loading || state.loadingMore) {
             return
         }
-        _biliSearch.update { it.copy(loadingMore = true, error = null) }
+        _biliSearch.update { it.copy(loadingMore = true, loadMoreError = null) }
         biliSearchJob = viewModelScope.launch {
+            val query = state.submittedQuery
             try {
-                val nextPage = state.page + 1
-                val page = fetchBiliSearchPage(state.submittedQuery, page = nextPage)
+                val next = loadNextFreshPage(
+                    startPage = state.page + 1,
+                    existingIds = state.items.map { it.bvid }.toSet(),
+                ) { pageNumber ->
+                    val page = fetchBiliSearchPage(query, page = pageNumber)
+                    FolderPage(
+                        items = page.items,
+                        hasMore = page.hasMore,
+                        total = page.total,
+                    )
+                }
                 _biliSearch.update { current ->
-                    val merged = (current.items + page.items).distinctBy { it.bvid }
+                    if (current.submittedQuery != query) return@update current
+                    val merged = (current.items + next.items).distinctBy { it.bvid }
                     current.copy(
                         items = merged,
-                        page = page.page,
-                        total = if (page.total > 0) page.total else current.total,
-                        hasMore = page.hasMore,
+                        page = next.lastPage,
+                        total = if (next.total > 0) next.total else current.total,
+                        hasMore = next.hasMore,
                         loadingMore = false,
+                        loadMoreError = null,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _biliSearch.update {
-                    it.copy(loadingMore = false, error = e.message ?: "加载失败")
+                _biliSearch.update { current ->
+                    if (current.submittedQuery != query) {
+                        current
+                    } else {
+                        current.copy(
+                            loadingMore = false,
+                            loadMoreError = e.message ?: "加载失败",
+                        )
+                    }
                 }
             }
         }

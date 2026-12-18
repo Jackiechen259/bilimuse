@@ -25,6 +25,8 @@ data class PlayQueueUiState(
     /** 当前来源还有未加载的下一页（仅顺序播放且仍停留在同一收藏夹时成立）。 */
     val hasMore: Boolean = false,
     val loadingMore: Boolean = false,
+    /** 加载下一页失败时的底部错误，和首屏 error 分开，避免列表跳动。 */
+    val loadMoreError: String? = null,
     /** 随机播放正在后台补全整个收藏夹。 */
     val preparing: Boolean = false,
 ) {

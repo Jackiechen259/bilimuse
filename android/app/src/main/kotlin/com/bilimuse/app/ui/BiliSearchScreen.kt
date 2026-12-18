@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,7 +44,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,11 +86,15 @@ fun BiliSearchScreen(
 
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         if (state.submittedQuery.isEmpty()) {
             focusRequester.requestFocus()
         }
+    }
+    LaunchedEffect(state.submittedQuery) {
+        listState.scrollToItem(0)
     }
 
     Column(modifier.fillMaxSize()) {
@@ -254,7 +258,22 @@ fun BiliSearchScreen(
                     }
                 }
                 else -> {
+                    AutoLoadMoreEffect(
+                        listState = listState,
+                        dataItemCount = state.items.size,
+                        hasMore = state.hasMore,
+                        loadingMore = state.loadingMore,
+                        hasError = state.loadMoreError != null,
+                        onLoadMore = onLoadMore,
+                        prefetchBuffer = 8,
+                    )
+                    CoverPrefetchEffect(
+                        listState = listState,
+                        items = state.items,
+                        coverSize = 48.dp,
+                    )
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 16.dp),
                     ) {
@@ -272,27 +291,18 @@ fun BiliSearchScreen(
                                 onAddToFavorites = { onAddToFavorites(item) },
                             )
                         }
-                        if (state.hasMore) {
-                            item {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (state.loadingMore) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            color = BiliMuted,
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        TextButton(onClick = onLoadMore) {
-                                            Text("加载更多", color = BiliPinkText)
-                                        }
-                                    }
-                                }
-                            }
+                        item(key = "search-load-more-footer") {
+                            AutoLoadFooter(
+                                hasMore = state.hasMore,
+                                loadingMore = state.loadingMore,
+                                error = state.loadMoreError,
+                                onRetry = onLoadMore,
+                                endText = if (!state.hasMore && state.page > 1) {
+                                    "已加载全部 ${state.items.size} 条结果"
+                                } else {
+                                    null
+                                },
+                            )
                         }
                     }
                 }

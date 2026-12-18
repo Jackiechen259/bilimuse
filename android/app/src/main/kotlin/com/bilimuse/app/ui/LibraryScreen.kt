@@ -770,6 +770,22 @@ private fun TrackList(
 ) {
     val motion = LocalMotion.current
     val haptics = rememberHaptics()
+    AutoLoadMoreEffect(
+        listState = listState,
+        dataItemCount = state.tracks.size,
+        hasMore = state.hasMore,
+        loadingMore = state.loadingMore,
+        hasError = state.loadMoreError != null,
+        onLoadMore = onLoadMore,
+        headerCount = if (state.error != null) 1 else 0,
+        prefetchBuffer = 10,
+    )
+    CoverPrefetchEffect(
+        listState = listState,
+        items = state.tracks,
+        coverSize = 48.dp,
+        headerCount = if (state.error != null) 1 else 0,
+    )
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -827,27 +843,18 @@ private fun TrackList(
                     ),
             )
         }
-        if (state.hasMore) {
-            item {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (state.loadingMore) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = BiliMuted,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        TextButton(onClick = onLoadMore) {
-                            Text("加载更多", color = BiliPinkText)
-                        }
-                    }
-                }
-            }
+        item(key = "library-load-more-footer") {
+            AutoLoadFooter(
+                hasMore = state.hasMore,
+                loadingMore = state.loadingMore,
+                error = state.loadMoreError,
+                onRetry = onLoadMore,
+                endText = if (!state.hasMore && state.page > 1) {
+                    "已加载全部 ${state.tracks.size} 个视频"
+                } else {
+                    null
+                },
+            )
         }
     }
 }

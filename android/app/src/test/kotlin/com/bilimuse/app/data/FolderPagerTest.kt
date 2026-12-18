@@ -179,4 +179,159 @@ class FolderPagerTest {
         val missing = missingQueueTracks(emptySet(), listOf(track(""), track("a")))
         assertEquals(listOf("a"), missing.map { it.bvid })
     }
+
+    @Test
+    fun loadNextFreshPageReturnsFirstPageItemsAndMetadata() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 1,
+            existingIds = emptySet(),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                FolderPage(
+                    title = "我的收藏夹",
+                    items = listOf(track("a"), track("b")),
+                    hasMore = true,
+                    total = 10,
+                )
+            },
+        )
+
+        assertEquals(listOf("a", "b"), result.items.map { it.bvid })
+        assertEquals(1, result.lastPage)
+        assertTrue(result.hasMore)
+        assertEquals(10, result.total)
+        assertEquals("我的收藏夹", result.title)
+        assertEquals(listOf(1), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageSkipsEmptyPagesUntilFreshItems() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = setOf("a"),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                when (pageNumber) {
+                    2 -> page(emptyList(), hasMore = true, total = 10)
+                    3 -> page(listOf(track("b"), track("c")), hasMore = true, total = 10)
+                    else -> page(emptyList(), hasMore = false)
+                }
+            },
+        )
+
+        assertEquals(listOf("b", "c"), result.items.map { it.bvid })
+        assertEquals(3, result.lastPage)
+        assertTrue(result.hasMore)
+        assertEquals(10, result.total)
+        assertEquals(listOf(2, 3), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageStopsAfterConsecutiveEmptyPages() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = emptySet(),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                page(emptyList(), hasMore = true, total = 10)
+            },
+        )
+
+        assertTrue(result.items.isEmpty())
+        assertEquals(4, result.lastPage)
+        assertTrue(!result.hasMore)
+        assertEquals(listOf(2, 3, 4), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageDeduplicatesExistingAndRepeatedItems() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = setOf("a"),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                when (pageNumber) {
+                    2 -> page(
+                        listOf(track("a"), track("b"), track("b"), track("")),
+                        hasMore = true,
+                        total = 5,
+                    )
+                    else -> page(emptyList(), hasMore = false)
+                }
+            },
+        )
+
+        assertEquals(listOf("b"), result.items.map { it.bvid })
+        assertEquals(2, result.lastPage)
+        assertTrue(result.hasMore)
+        assertEquals(listOf(2), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageStopsWhenPageOnlyContainsDuplicates() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = setOf("a", "b"),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                page(listOf(track("a"), track("b")), hasMore = true)
+            },
+        )
+
+        assertTrue(result.items.isEmpty())
+        assertEquals(2, result.lastPage)
+        assertTrue(!result.hasMore)
+        assertEquals(listOf(2), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageStopsOnEmptyPageWhenHasMoreIsFalse() = runTest {
+        val requested = mutableListOf<Int>()
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = emptySet(),
+            fetch = { pageNumber ->
+                requested += pageNumber
+                if (pageNumber == 2) {
+                    page(emptyList(), hasMore = false)
+                } else {
+                    page(listOf(track("late")), hasMore = true)
+                }
+            },
+        )
+
+        assertTrue(result.items.isEmpty())
+        assertEquals(2, result.lastPage)
+        assertTrue(!result.hasMore)
+        assertEquals(listOf(2), requested)
+    }
+
+    @Test
+    fun loadNextFreshPageKeepsLastNonZeroTotalAndTitle() = runTest {
+        val result = loadNextFreshPage(
+            startPage = 2,
+            existingIds = emptySet(),
+            fetch = { pageNumber ->
+                when (pageNumber) {
+                    2 -> FolderPage(title = "", items = emptyList(), hasMore = true, total = 0)
+                    else -> FolderPage(
+                        title = "收藏夹",
+                        items = listOf(track("b")),
+                        hasMore = false,
+                        total = 42,
+                    )
+                }
+            },
+        )
+
+        assertEquals(42, result.total)
+        assertEquals("收藏夹", result.title)
+        assertEquals(3, result.lastPage)
+        assertTrue(!result.hasMore)
+    }
 }
