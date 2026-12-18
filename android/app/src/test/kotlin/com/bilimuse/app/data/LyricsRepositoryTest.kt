@@ -486,13 +486,15 @@ class LyricsRepositoryTest {
         drainPaths()
 
         // 网络恢复后必须再次请求被锁定的 id，而不是吃降级缓存。
+        // 第二次用默认超时的客户端，避免共用 200ms 短超时在慢速 CI 上误杀正常响应。
         respond { request ->
             when (request.requestUrl!!.encodedPath) {
                 "/api/get/42" -> json(recordJson(id = 42L))
                 else -> MockResponse().setResponseCode(404)
             }
         }
-        val retried = runBlocking { repo.resolve(pinnedBvid, "夜航星 - 不才", "不才", 304) }
+        val retryRepo = repository()
+        val retried = runBlocking { retryRepo.resolve(pinnedBvid, "夜航星 - 不才", "不才", 304) }
         assertEquals("ok", retried.status)
         assertEquals("42", retried.meta.matched?.id)
         assertTrue("第二次 resolve 必须再次请求该 id", drainPaths().contains("/api/get/42"))
