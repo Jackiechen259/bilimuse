@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -66,6 +67,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -555,7 +557,7 @@ private fun LyricsLineRow(
     val interactionSource = remember { MutableInteractionSource() }
     val clickableModifier = if (seekTo != null) {
         Modifier
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Sm))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -594,16 +596,17 @@ private fun LyricsLineRow(
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(5.dp),
+                .height(6.dp),
         ) {
             val alpha = playheadState.value
             if (alpha > 0.001f) {
-                val barW = 40.dp.toPx() * alpha
-                val barH = 2.dp.toPx()
-                drawRect(
+                val barW = 44.dp.toPx() * alpha
+                val barH = 3.dp.toPx()
+                drawRoundRect(
                     color = playheadColor,
                     topLeft = Offset((size.width - barW) / 2f, size.height - barH),
                     size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barH / 2f, barH / 2f),
                     alpha = alpha,
                 )
             }
@@ -672,7 +675,7 @@ private fun LyricsEmpty(
         ) {
             OutlinedButton(
                 onClick = onImport,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 border = BorderStroke(1.dp, BiliLine),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
@@ -680,7 +683,7 @@ private fun LyricsEmpty(
             }
             Button(
                 onClick = onReload,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BiliPink,
                     contentColor = BiliOnPink,
@@ -702,8 +705,10 @@ private fun BackToCurrent(onClick: () -> Unit, modifier: Modifier = Modifier) {
             haptics.tick()
             onClick()
         },
-        shape = RoundedCornerShape(2.dp),
+        shape = CircleShape,
         color = BiliPanel2,
+        shadowElevation = 4.dp,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         interactionSource = interactionSource,
         modifier = modifier.pressScale(interactionSource, pressedScale = 0.96f),

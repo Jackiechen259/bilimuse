@@ -85,7 +85,7 @@ android/
 │   │   ├── PlayQueueUiState.kt# 队列面板的纯展示状态与文案
 │   │   └── BtrDataSource.kt   # Media3 DataSource
 │   ├── ui/                    # Compose 界面、主题、登录/收藏夹/设置/更新/播放队列/歌词
-│   │   ├── Theme.kt           # 三套主题调色板、Material3 映射与主题令牌
+│   │   ├── Theme.kt           # 四套主题调色板、Material3 映射与主题令牌
 │   │   ├── LyricsPanel.kt     # 整页同步歌词
 │   │   └── Motion.kt          # 动效令牌 / 减弱动效 / 按压 / 骨架屏
 │   ├── MainViewModel.kt
@@ -170,7 +170,7 @@ Windows PowerShell 用同名包装器：`.\scripts\android-test-env.ps1 dev`。
 
 `ui-test` 先 `pm clear` 应用数据，再以 `ANDROID_SERIAL=emulator-5556` 运行
 `:app:connectedDebugAndroidTest`，只操作专用模拟器。冒烟覆盖：演示书库 → 播放第一首 →
-播放页 → 播放队列 → 点第二首切歌 → 歌词页 → 设置里切换三套主题。报告在
+播放页 → 播放队列 → 点第二首切歌 → 歌词页 → 设置里切换四套主题。报告在
 `android/app/build/reports/androidTests/connected/index.html`。
 
 `dev` 的演示直达依赖 debug 构建的 `demo` intent extra，release 构建会忽略该参数。
@@ -368,13 +368,13 @@ APK 资产的选择规则：优先名字带 `universal` 的；其次没有 ABI �
 - 后台播放：锁屏、通知栏、耳机线控/蓝牙按键（MediaSession）
 - 演示模式：不登录也能跑通整条播放链路，每条连接限速 320 KB/s，可直观看到 BTR 与单连接的差别
 - GitHub Releases 自动更新：启动静默检查（可关）、设置页手动检查、下载进度、APK 完整性与签名校验后交给系统安装器
-- 三套界面风格：深色 · 墨 / 浅色 · 纸 / 暖调 · 米，与网页 / 桌面同名同值；
+- 四套界面风格：淡蓝（默认）/ 深色 · 墨 / 浅色 · 纸 / 暖调 · 米，与网页 / 桌面同名同值；
   设置 → 界面 → 界面风格切换，本机持久化，系统栏图标随主题自动切换
-- 现代扁平界面：纯色表面、1px 细线与 2dp 粉色播放头；设置 → 界面可关闭动效
+- 触感扁平界面（Flat Press 2.0）：多层实色表面、层级圆角（6–18dp）、克制微阴影与 3dp 圆角粉色播放头；设置 → 界面可关闭动效
 
 ## 界面风格与动效
 
-三套主题（`AppTheme.INK / PAPER / CREAM`）在 `ui/Theme.kt` 中以 `BiliPalette` 定义，
+四套主题（`AppTheme.SKY / INK / PAPER / CREAM`，默认 `SKY` 淡蓝）在 `ui/Theme.kt` 中以 `BiliPalette` 定义，
 值见 [DESIGN.md](DESIGN.md)。设置 → 界面 → 界面风格切换，`SettingsStore` 写入
 SharedPreferences；`MainActivity` 同时切换浅色 / 深色系统栏图标。
 
@@ -387,7 +387,7 @@ SharedPreferences；`MainActivity` 同时切换浅色 / 深色系统栏图标。
 - 走带进度用 600ms 线性补间磨平 500ms 的进度 tick；播放 / 暂停图标 120ms 交叉淡入。
 - 用户可以在 **设置 → 界面 → 界面动效** 关闭；系统「移除动画 / 减少动态效果」时自动停用
   （同时检查 `ValueAnimator.areAnimatorsEnabled()` 与 animator / transition 缩放）。
-- 列表 / 队列当前项使用 2dp 粉色播放头 + 中性选中底；封面 0 圆角；播放键保留全圆。
+- 列表 / 队列当前项使用 3dp 圆角粉色播放头 + `10dp` 圆角选中底；小封面 `8dp`、详情封面 `14dp` 圆角配 `12dp` 投影；播放键保留全圆并配 `6dp` 投影。
 
 ## 播放队列
 
@@ -517,14 +517,14 @@ B 站的密码登录和短信登录都强制要求极验 `validate`/`seccode`（
 测试里的假 CDN 是真正的 `MockWebServer`，按连接限速并支持 Range，不是 mock 引擎内部。
 
 模拟器上的 Compose UI 冒烟（`DemoSmokeTest`）另走 `bash scripts/android-test-env.sh ui-test`，
-覆盖演示书库、播放、播放页、队列切歌、歌词与三套主题，细节见「本地测试环境」。
+覆盖演示书库、播放、播放页、队列切歌、歌词与四套主题，细节见「本地测试环境」。
 
 ## 已验证
 
 - `:app:assembleDebug` 成功，产物 `app-debug.apk` 约 14 MB
 - 114 个 JVM 测试全部通过
 - Pixel 8 API 36 模拟器（软件渲染）上用演示模式验证：播放 → 打开正在播放 → 打开队列面板 →
-  点选切歌 → 随机模式标签 → 返回关闭面板；并实机验证三套主题切换、浅色 / 深色系统栏图标、
+  点选切歌 → 随机模式标签 → 返回关闭面板；并实机验证四套主题切换、浅色 / 深色系统栏图标、
   歌词页粉色下划线、搜索展开与收藏夹页转场
 - Flat Press 改版后重新执行 `:app:compileDebugKotlin`、`:app:testDebugUnitTest`
   与 `:app:assembleDebug`，均通过；本次开发机没有连接安卓设备，`assets/android*.png`

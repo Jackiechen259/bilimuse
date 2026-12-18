@@ -43,7 +43,7 @@ class SettingsStore(context: Context) {
         update { it.copy(showBtrDetails = enabled) }
 
     fun setTheme(theme: String): EngineSettings = update {
-        it.copy(theme = if (theme in setOf("ink", "paper", "cream")) theme else "ink")
+        it.copy(theme = if (theme in setOf("sky", "ink", "paper", "cream")) theme else "sky")
     }
 
     fun setMotionEnabled(enabled: Boolean): EngineSettings =
@@ -85,7 +85,7 @@ class SettingsStore(context: Context) {
         chunkSize = prefs.getInt(KEY_CHUNK, 512 * 1024),
         preferLossless = prefs.getBoolean(KEY_LOSSLESS, true),
         showBtrDetails = prefs.getBoolean(KEY_SHOW_BTR_DETAILS, true),
-        theme = prefs.getString(KEY_THEME, "ink") ?: "ink",
+        theme = prefs.getString(KEY_THEME, "sky") ?: "sky",
         motionEnabled = prefs.getBoolean(KEY_MOTION, true),
         hiddenFolderIds = prefs.getStringSet(KEY_HIDDEN_FOLDERS, emptySet())
             .orEmpty()

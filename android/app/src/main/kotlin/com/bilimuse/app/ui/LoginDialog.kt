@@ -53,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
@@ -146,7 +145,9 @@ fun LoginDialog(
                 .fillMaxWidth()
                 .widthIn(max = 360.dp),
             color = BiliPanel,
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(BiliRadius.Dialog),
+            shadowElevation = BiliElevation.Dialog,
+            tonalElevation = 0.dp,
             border = BorderStroke(1.dp, BiliLine),
         ) {
             Column(
@@ -173,13 +174,18 @@ fun LoginDialog(
                 Spacer(Modifier.height(16.dp))
 
                 val motion = LocalMotion.current
-                Box(
-                    modifier = Modifier
-                        .size(232.dp)
-                        .clip(RoundedCornerShape(0.dp))
-                        .background(Color.White),
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    modifier = Modifier.size(232.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    shadowElevation = BiliElevation.Card,
+                    tonalElevation = 0.dp,
+                    border = BorderStroke(1.dp, BiliLine),
                 ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
                     AnimatedContent(
                         targetState = qrBitmap,
                         transitionSpec = {
@@ -237,7 +243,7 @@ fun LoginDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xCC111114)),
+                                .background(BiliBg.copy(alpha = 0.84f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             TextButton(onClick = { attempt += 1 }) {
@@ -245,6 +251,7 @@ fun LoginDialog(
                             }
                         }
                     }
+                }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -278,6 +285,7 @@ fun LoginDialog(
                     Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = { attempt += 1 },
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BiliPink,
                             contentColor = BiliOnPink,
@@ -293,7 +301,7 @@ fun LoginDialog(
                     OutlinedButton(
                         onClick = { onWebLogin(true) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(2.dp),
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, BiliLine),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     ) {
@@ -302,7 +310,7 @@ fun LoginDialog(
                     OutlinedButton(
                         onClick = { onWebLogin(false) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(2.dp),
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, BiliLine),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                     ) {

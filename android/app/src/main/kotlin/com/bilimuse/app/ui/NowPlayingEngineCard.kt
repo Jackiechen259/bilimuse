@@ -36,7 +36,9 @@ internal fun EngineCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = BiliPanel,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
     ) {
         Column(Modifier.padding(16.dp)) {

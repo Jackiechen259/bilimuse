@@ -103,8 +103,8 @@ data class EngineSettings(
     val chunkSize: Int = 512 * 1024,
     val preferLossless: Boolean = true,
     val showBtrDetails: Boolean = true,
-    /** 界面风格：ink / paper / cream，与 Web 主题同名。 */
-    val theme: String = "ink",
+    /** 界面风格：sky / ink / paper / cream，与 Web 主题同名；sky（淡蓝）是默认。 */
+    val theme: String = "sky",
     /** 页面转场与按压反馈；系统关闭动画时仍会自动停用。 */
     val motionEnabled: Boolean = true,
     /** 本机选择隐藏的收藏夹；新收藏夹默认可见。 */

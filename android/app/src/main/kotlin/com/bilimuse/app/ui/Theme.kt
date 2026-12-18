@@ -24,8 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 三套主题与 Web 的 ink / paper / cream 完全同名、同值。 */
+/** 四套主题与 Web 的 sky / ink / paper / cream 完全同名、同值；sky（淡蓝）是默认主题。 */
 enum class AppTheme(val key: String, val label: String) {
+    SKY("sky", "淡蓝"),
     INK("ink", "深色 · 墨"),
     PAPER("paper", "浅色 · 纸"),
     CREAM("cream", "暖调 · 米");
@@ -33,7 +34,7 @@ enum class AppTheme(val key: String, val label: String) {
     val isLight: Boolean get() = this != INK
 
     companion object {
-        fun fromKey(key: String?): AppTheme = entries.firstOrNull { it.key == key } ?: INK
+        fun fromKey(key: String?): AppTheme = entries.firstOrNull { it.key == key } ?: SKY
     }
 }
 
@@ -42,6 +43,7 @@ data class BiliPalette(
     val bg: Color,
     val panel: Color,
     val panel2: Color,
+    val surfaceRecessed: Color,
     val line: Color,
     val lineSoft: Color,
     val lineStrong: Color,
@@ -59,72 +61,116 @@ data class BiliPalette(
     val isLight: Boolean,
 )
 
-private val InkPalette = BiliPalette(
-    bg = Color(0xFF111114),
-    panel = Color(0xFF17171A),
-    panel2 = Color(0xFF1D1D21),
-    line = Color(0xFF2A2A2F),
-    lineSoft = Color(0xFF242429),
-    lineStrong = Color(0xFF6B6B76),
-    text = Color(0xFFF4F3F1),
-    text2 = Color(0xFFB9B8C0),
-    muted = Color(0xFF86858F),
-    faint = Color(0xFF6B6B76),
-    pink = Color(0xFFFB7299),
-    pinkStrong = Color(0xFFFB7299),
-    pinkText = Color(0xFFFB7299),
-    onPink = Color(0xFF1A0A10),
-    danger = Color(0xFFFF6B6B),
-    track = Color(0xFF3A3A40),
-    selected = Color(0xFF1D1D21),
-    isLight = false,
-)
-
-private val PaperPalette = BiliPalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFFFFFFF),
-    panel2 = Color(0xFFF6F6F3),
-    line = Color(0xFFE8E8EC),
-    lineSoft = Color(0xFFF0F0F3),
-    lineStrong = Color(0xFF8A8A92),
-    text = Color(0xFF17171A),
-    text2 = Color(0xFF44444C),
-    muted = Color(0xFF6B6B76),
-    faint = Color(0xFF8A8A92),
+private val SkyPalette = BiliPalette(
+    bg = Color(0xFFE6F1FB),
+    panel = Color(0xFFF8FBFF),
+    panel2 = Color(0xFFFFFFFF),
+    surfaceRecessed = Color(0xFFD9E9F8),
+    line = Color(0xFFC6DAEE),
+    lineSoft = Color(0xFFD7E6F5),
+    lineStrong = Color(0xFF6C8198),
+    text = Color(0xFF0F1B2D),
+    text2 = Color(0xFF34465C),
+    muted = Color(0xFF4F6379),
+    faint = Color(0xFF7B8EA4),
     pink = Color(0xFFFB7299),
     pinkStrong = Color(0xFFD63669),
     pinkText = Color(0xFFB4235A),
     onPink = Color(0xFF1A0A10),
     danger = Color(0xFFC62828),
-    track = Color(0xFFE8E8EC),
-    selected = Color(0xFFF6F6F3),
+    track = Color(0xFFC6DAEE),
+    selected = Color(0xFFFFFFFF),
+    isLight = true,
+)
+
+private val InkPalette = BiliPalette(
+    bg = Color(0xFF111216),
+    panel = Color(0xFF181A20),
+    panel2 = Color(0xFF20222A),
+    surfaceRecessed = Color(0xFF14151A),
+    line = Color(0xFF2A2C36),
+    lineSoft = Color(0xFF21232B),
+    lineStrong = Color(0xFF656878),
+    text = Color(0xFFF5F5F7),
+    text2 = Color(0xFFC2C3CC),
+    muted = Color(0xFF8E909C),
+    faint = Color(0xFF676976),
+    pink = Color(0xFFFB7299),
+    pinkStrong = Color(0xFFFB7299),
+    pinkText = Color(0xFFFB7299),
+    onPink = Color(0xFF1A0A10),
+    danger = Color(0xFFFF6B6B),
+    track = Color(0xFF343742),
+    selected = Color(0xFF23252F),
+    isLight = false,
+)
+
+private val PaperPalette = BiliPalette(
+    bg = Color(0xFFF6F7F9),
+    panel = Color(0xFFFFFFFF),
+    panel2 = Color(0xFFFFFFFF),
+    surfaceRecessed = Color(0xFFEFF0F4),
+    line = Color(0xFFE2E4EC),
+    lineSoft = Color(0xFFECEEF3),
+    lineStrong = Color(0xFF8A8D9C),
+    text = Color(0xFF16171C),
+    text2 = Color(0xFF454752),
+    muted = Color(0xFF636574),
+    faint = Color(0xFF878998),
+    pink = Color(0xFFFB7299),
+    pinkStrong = Color(0xFFD63669),
+    pinkText = Color(0xFFB4235A),
+    onPink = Color(0xFF1A0A10),
+    danger = Color(0xFFC62828),
+    track = Color(0xFFE2E4EC),
+    selected = Color(0xFFFFFFFF),
     isLight = true,
 )
 
 private val CreamPalette = BiliPalette(
     bg = Color(0xFFF2EBDF),
-    panel = Color(0xFFFAF5EC),
-    panel2 = Color(0xFFFFFBF4),
-    line = Color(0xFFDFD4C1),
-    lineSoft = Color(0xFFE8DFCE),
+    panel = Color(0xFFFAF6EE),
+    panel2 = Color(0xFFFFFDF8),
+    surfaceRecessed = Color(0xFFE8DECD),
+    line = Color(0xFFDDD1BE),
+    lineSoft = Color(0xFFE7DEC9),
     lineStrong = Color(0xFF8A7F6D),
-    text = Color(0xFF1B1A17),
-    text2 = Color(0xFF514A3F),
-    muted = Color(0xFF6A6152),
+    text = Color(0xFF1C1A17),
+    text2 = Color(0xFF524B40),
+    muted = Color(0xFF696051),
     faint = Color(0xFF8A7F6D),
     pink = Color(0xFFFB7299),
     pinkStrong = Color(0xFFD63669),
     pinkText = Color(0xFFB4235A),
     onPink = Color(0xFF1A0A10),
     danger = Color(0xFFB3261E),
-    track = Color(0xFFDFD4C1),
-    selected = Color(0xFFFFFBF4),
+    track = Color(0xFFE0D5C3),
+    selected = Color(0xFFFFFDF8),
     isLight = true,
 )
+
+object BiliRadius {
+    val Xs = 6.dp
+    val Sm = 8.dp
+    val Md = 10.dp
+    val Lg = 14.dp
+    val Dialog = 16.dp
+    val Sheet = 18.dp
+}
+
+object BiliElevation {
+    val Card = 2.dp
+    val Bar = 6.dp
+    val Sheet = 8.dp
+    val Dialog = 10.dp
+    val Hero = 12.dp
+    val Fab = 6.dp
+}
 
 val LocalBiliPalette = compositionLocalOf { InkPalette }
 
 private fun paletteFor(theme: AppTheme): BiliPalette = when (theme) {
+    AppTheme.SKY -> SkyPalette
     AppTheme.INK -> InkPalette
     AppTheme.PAPER -> PaperPalette
     AppTheme.CREAM -> CreamPalette
@@ -138,6 +184,8 @@ val BiliPanel: Color
     @Composable @ReadOnlyComposable get() = LocalBiliPalette.current.panel
 val BiliPanel2: Color
     @Composable @ReadOnlyComposable get() = LocalBiliPalette.current.panel2
+val BiliSurfaceRecessed: Color
+    @Composable @ReadOnlyComposable get() = LocalBiliPalette.current.surfaceRecessed
 val BiliLine: Color
     @Composable @ReadOnlyComposable get() = LocalBiliPalette.current.line
 val BiliLineSoft: Color
@@ -208,11 +256,11 @@ private fun schemeFor(palette: BiliPalette) = if (palette.isLight) {
 }
 
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(2.dp),
-    medium = RoundedCornerShape(2.dp),
-    large = RoundedCornerShape(0.dp),
-    extraLarge = RoundedCornerShape(0.dp),
+    extraSmall = RoundedCornerShape(BiliRadius.Xs),
+    small = RoundedCornerShape(BiliRadius.Sm),
+    medium = RoundedCornerShape(BiliRadius.Md),
+    large = RoundedCornerShape(BiliRadius.Lg),
+    extraLarge = RoundedCornerShape(BiliRadius.Sheet),
 )
 
 private val AppTypography = Typography(
@@ -228,7 +276,7 @@ private val AppTypography = Typography(
 
 @Composable
 fun BiliMuseTheme(
-    theme: AppTheme = AppTheme.INK,
+    theme: AppTheme = AppTheme.SKY,
     content: @Composable () -> Unit,
 ) {
     val target = paletteFor(theme)
@@ -237,6 +285,7 @@ fun BiliMuseTheme(
     val bg by animateColorAsState(target.bg, spec, label = "theme-bg")
     val panel by animateColorAsState(target.panel, spec, label = "theme-panel")
     val panel2 by animateColorAsState(target.panel2, spec, label = "theme-panel2")
+    val surfaceRecessed by animateColorAsState(target.surfaceRecessed, spec, label = "theme-recessed")
     val line by animateColorAsState(target.line, spec, label = "theme-line")
     val lineSoft by animateColorAsState(target.lineSoft, spec, label = "theme-line-soft")
     val lineStrong by animateColorAsState(target.lineStrong, spec, label = "theme-line-strong")
@@ -256,6 +305,7 @@ fun BiliMuseTheme(
         bg = bg,
         panel = panel,
         panel2 = panel2,
+        surfaceRecessed = surfaceRecessed,
         line = line,
         lineSoft = lineSoft,
         lineStrong = lineStrong,

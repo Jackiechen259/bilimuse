@@ -43,8 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,7 +103,7 @@ fun MotionIconButton(
     Box(
         modifier = modifier
             .size(44.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Sm))
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
@@ -174,29 +172,37 @@ fun shortHost(host: String): String = when {
 fun CoverArt(
     cover: String,
     size: Dp,
-    corner: Dp = 0.dp,
+    corner: Dp = BiliRadius.Sm,
+    elevation: Dp = BiliElevation.Card,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(corner))
-            .background(BiliPink),
-        contentAlignment = Alignment.Center,
+    val shape = RoundedCornerShape(corner)
+    Surface(
+        modifier = modifier.size(size),
+        shape = shape,
+        color = BiliPink,
+        shadowElevation = elevation,
+        tonalElevation = 0.dp,
+        border = BorderStroke(1.dp, BiliLine),
     ) {
-        Text(
-            text = "♪",
-            color = BiliOnPink,
-            fontSize = (size.value * 0.36f).sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (cover.isNotBlank()) {
-            AsyncImage(
-                model = cover,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "♪",
+                color = BiliOnPink,
+                fontSize = (size.value * 0.36f).sp,
+                fontWeight = FontWeight.Bold,
             )
+            if (cover.isNotBlank()) {
+                AsyncImage(
+                    model = cover,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -267,8 +273,8 @@ fun InfoChip(
 ) {
     Surface(
         modifier = modifier,
-        color = Color.Transparent,
-        shape = RoundedCornerShape(2.dp),
+        color = BiliPanel2,
+        shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, BiliLine),
     ) {
         Text(
@@ -276,7 +282,7 @@ fun InfoChip(
             color = color,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
         )
     }
 }
@@ -300,7 +306,7 @@ fun SettingSwitch(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Md))
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -334,38 +340,41 @@ fun SettingSwitch(
     }
 }
 
-/** 扁平开关：2dp 方角轨道 + 方形滑块，只动滑块位移与颜色。 */
+/** 触感扁平开关：胶囊轨道 + 圆形带微投影滑块，只动滑块位移与颜色。 */
 @Composable
 private fun FlatSwitch(checked: Boolean) {
     val motion = LocalMotion.current
     val thumbOffset by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (checked) 17.dp else 0.dp,
+        targetValue = if (checked) 18.dp else 0.dp,
         animationSpec = motion.tween(MotionTokens.Fast, easing = MotionEase.OutQuart),
         label = "flat-switch",
     )
     val trackColor by animateColorAsState(
-        targetValue = if (checked) BiliPink else BiliLine,
+        targetValue = if (checked) BiliPink else BiliTrack,
         animationSpec = motion.tween(MotionTokens.Fast),
         label = "flat-switch-track",
     )
     val thumbColor by animateColorAsState(
-        targetValue = if (checked) BiliOnPink else BiliFaint,
+        targetValue = Color.White,
         animationSpec = motion.tween(MotionTokens.Fast),
         label = "flat-switch-thumb",
     )
     Box(
         Modifier
-            .size(38.dp, 21.dp)
-            .clip(RoundedCornerShape(2.dp))
+            .size(42.dp, 24.dp)
+            .clip(CircleShape)
             .background(trackColor)
             .padding(3.dp),
     ) {
-        Box(
-            Modifier
+        Surface(
+            modifier = Modifier
                 .offset { IntOffset(thumbOffset.roundToPx(), 0) }
-                .size(15.dp)
-                .background(thumbColor),
-        )
+                .size(18.dp),
+            shape = CircleShape,
+            color = thumbColor,
+            shadowElevation = 2.dp,
+            tonalElevation = 0.dp,
+        ) {}
     }
 }
 
@@ -389,13 +398,15 @@ fun ProgressLine(
             value.snapTo(target)
         }
     }
-    Canvas(modifier.height(2.dp)) {
-        drawRect(color = track, size = size)
+    Canvas(modifier.height(3.dp)) {
+        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(color = track, size = size, cornerRadius = radius)
         val fraction = value.value.coerceIn(0f, 1f)
         if (fraction > 0f) {
-            drawRect(
+            drawRoundRect(
                 color = color,
                 size = Size(size.width * fraction, size.height),
+                cornerRadius = radius,
             )
         }
     }
@@ -430,166 +441,173 @@ fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val dragX = remember { Animatable(0f) }
-    Column(
-        Modifier
+    Surface(
+        modifier = Modifier
             .fillMaxWidth()
-            .testTag("mini-player")
-            .background(BiliPanel)
-            .navigationBarsPadding(),
+            .testTag("mini-player"),
+        color = BiliPanel,
+        shadowElevation = BiliElevation.Bar,
+        tonalElevation = 0.dp,
     ) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(BiliLine))
-        MiniProgressLine(progressFlow = progressFlow, resetKey = state.bvid)
-        Row(
-            modifier = Modifier
+        Column(
+            Modifier
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    val horizontalThreshold = with(density) { 56.dp.toPx() }
-                    val verticalThreshold = with(density) { 36.dp.toPx() }
-                    val maxDrag = with(density) { 44.dp.toPx() }
-                    var totalX = 0f
-                    var totalY = 0f
-                    detectDragGestures(
-                        onDragStart = {
-                            totalX = 0f
-                            totalY = 0f
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
+                .navigationBarsPadding(),
+        ) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(BiliLine))
+            MiniProgressLine(progressFlow = progressFlow, resetKey = state.bvid)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        val horizontalThreshold = with(density) { 56.dp.toPx() }
+                        val verticalThreshold = with(density) { 36.dp.toPx() }
+                        val maxDrag = with(density) { 44.dp.toPx() }
+                        var totalX = 0f
+                        var totalY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                totalX = 0f
+                                totalY = 0f
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
+                                }
+                            },
+                            onDragEnd = {
+                                val dx = totalX
+                                val dy = totalY
+                                scope.launch {
+                                    dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
+                                }
+                                if (abs(dy) > abs(dx) && dy < -verticalThreshold) {
+                                    haptics.tick()
+                                    onOpen()
+                                } else if (abs(dx) > abs(dy) && abs(dx) > horizontalThreshold) {
+                                    haptics.tick()
+                                    if (dx < 0) onNext() else onPrevious()
+                                }
+                            },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            totalX += dragAmount.x
+                            totalY += dragAmount.y
+                            if (abs(totalX) > abs(totalY)) {
+                                val clamped = (totalX * 0.45f).coerceIn(-maxDrag, maxDrag)
+                                scope.launch { dragX.snapTo(clamped) }
                             }
-                        },
-                        onDragEnd = {
-                            val dx = totalX
-                            val dy = totalY
-                            scope.launch {
-                                dragX.animateTo(0f, motion.spring(dampingRatio = 0.8f, stiffness = 500f))
-                            }
-                            if (abs(dy) > abs(dx) && dy < -verticalThreshold) {
-                                haptics.tick()
-                                onOpen()
-                            } else if (abs(dx) > abs(dy) && abs(dx) > horizontalThreshold) {
-                                haptics.tick()
-                                if (dx < 0) onNext() else onPrevious()
-                            }
-                        },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        totalX += dragAmount.x
-                        totalY += dragAmount.y
-                        if (abs(totalX) > abs(totalY)) {
-                            val clamped = (totalX * 0.45f).coerceIn(-maxDrag, maxDrag)
-                            scope.launch { dragX.snapTo(clamped) }
                         }
                     }
-                }
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current,
-                    onClick = {
-                        haptics.tick()
-                        onOpen()
-                    },
-                )
-                .pressScale(interactionSource, pressedScale = 0.992f)
-                .graphicsLayer { translationX = dragX.value }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AnimatedContent(
-                targetState = state.cover,
-                transitionSpec = {
-                    fadeIn(motion.tween(MotionTokens.Fast)).togetherWith(
-                        fadeOut(motion.tween(MotionTokens.Fast)),
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = LocalIndication.current,
+                        onClick = {
+                            haptics.tick()
+                            onOpen()
+                        },
                     )
-                },
-                label = "mini-cover",
-            ) { cover ->
-                CoverArt(cover, 44.dp, 0.dp)
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
+                    .pressScale(interactionSource, pressedScale = 0.992f)
+                    .graphicsLayer { translationX = dragX.value }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 AnimatedContent(
-                    targetState = state.title,
-                    transitionSpec = {
-                        (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
-                            slideInVertically(
-                                initialOffsetY = { it / 4 },
-                                animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
-                            )).togetherWith(
-                            fadeOut(motion.tween(MotionTokens.Fast)),
-                        )
-                    },
-                    label = "mini-title",
-                ) { title ->
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                val subtitle = when {
-                    state.isBuffering -> "缓冲中…"
-                    state.upper.isBlank() -> "BiliMuse"
-                    else -> state.upper
-                }
-                AnimatedContent(
-                    targetState = subtitle,
-                    transitionSpec = {
-                        fadeIn(motion.tween(220)).togetherWith(fadeOut(motion.tween(140)))
-                    },
-                    label = "mini-subtitle",
-                ) { text ->
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BiliMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            MiniTransportButton(
-                onClick = {
-                    haptics.tick()
-                    onTogglePlay()
-                },
-                contentDescription = if (state.isPlaying) "暂停" else "播放",
-            ) {
-                AnimatedContent(
-                    targetState = state.isPlaying,
+                    targetState = state.cover,
                     transitionSpec = {
                         fadeIn(motion.tween(MotionTokens.Fast)).togetherWith(
                             fadeOut(motion.tween(MotionTokens.Fast)),
                         )
                     },
-                    label = "mini-play-icon",
-                ) { playing ->
+                    label = "mini-cover",
+                ) { cover ->
+                    CoverArt(cover, 44.dp, BiliRadius.Sm)
+                }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = state.title,
+                        transitionSpec = {
+                            (fadeIn(motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart)) +
+                                slideInVertically(
+                                    initialOffsetY = { it / 4 },
+                                    animationSpec = motion.tween(MotionTokens.Base, easing = MotionEase.OutQuart),
+                                )).togetherWith(
+                                fadeOut(motion.tween(MotionTokens.Fast)),
+                            )
+                        },
+                        label = "mini-title",
+                    ) { title ->
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    val subtitle = when {
+                        state.isBuffering -> "缓冲中…"
+                        state.upper.isBlank() -> "BiliMuse"
+                        else -> state.upper
+                    }
+                    AnimatedContent(
+                        targetState = subtitle,
+                        transitionSpec = {
+                            fadeIn(motion.tween(220)).togetherWith(fadeOut(motion.tween(140)))
+                        },
+                        label = "mini-subtitle",
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BiliMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                MiniTransportButton(
+                    onClick = {
+                        haptics.tick()
+                        onTogglePlay()
+                    },
+                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+                ) {
+                    AnimatedContent(
+                        targetState = state.isPlaying,
+                        transitionSpec = {
+                            fadeIn(motion.tween(MotionTokens.Fast)).togetherWith(
+                                fadeOut(motion.tween(MotionTokens.Fast)),
+                            )
+                        },
+                        label = "mini-play-icon",
+                    ) { playing ->
+                        Icon(
+                            painter = painterResource(
+                                if (playing) R.drawable.ic_pause else R.drawable.ic_play,
+                            ),
+                            contentDescription = null,
+                            tint = BiliText,
+                        )
+                    }
+                }
+                MiniTransportButton(
+                    onClick = {
+                        haptics.tick()
+                        onNext()
+                    },
+                    contentDescription = "下一首",
+                ) {
                     Icon(
-                        painter = painterResource(
-                            if (playing) R.drawable.ic_pause else R.drawable.ic_play,
-                        ),
+                        painter = painterResource(R.drawable.ic_skip_next),
                         contentDescription = null,
                         tint = BiliText,
                     )
                 }
-            }
-            MiniTransportButton(
-                onClick = {
-                    haptics.tick()
-                    onNext()
-                },
-                contentDescription = "下一首",
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_next),
-                    contentDescription = null,
-                    tint = BiliText,
-                )
             }
         }
     }
@@ -605,7 +623,7 @@ private fun MiniTransportButton(
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(2.dp),
+        shape = RoundedCornerShape(BiliRadius.Sm),
         color = Color.Transparent,
         contentColor = BiliText,
         interactionSource = interactionSource,
@@ -636,7 +654,7 @@ fun SkeletonRow() {
         Box(
             Modifier
                 .size(48.dp)
-                .skeleton(RoundedCornerShape(0.dp)),
+                .skeleton(RoundedCornerShape(BiliRadius.Xs)),
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -644,14 +662,14 @@ fun SkeletonRow() {
                 Modifier
                     .fillMaxWidth(0.75f)
                     .height(12.dp)
-                    .skeleton(RoundedCornerShape(0.dp)),
+                    .skeleton(RoundedCornerShape(4.dp)),
             )
             Spacer(Modifier.height(8.dp))
             Box(
                 Modifier
                     .fillMaxWidth(0.4f)
                     .height(10.dp)
-                    .skeleton(RoundedCornerShape(0.dp)),
+                    .skeleton(RoundedCornerShape(4.dp)),
             )
         }
     }
@@ -659,18 +677,24 @@ fun SkeletonRow() {
 
 @Composable
 fun BrandLogo(size: Dp = 40.dp) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .background(BiliPink),
-        contentAlignment = Alignment.Center,
+    Surface(
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(BiliRadius.Sm),
+        color = BiliPink,
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
     ) {
-        Text(
-            text = "♪",
-            color = BiliOnPink,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.5f).sp,
-        )
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "♪",
+                color = BiliOnPink,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.5f).sp,
+            )
+        }
     }
 }
 

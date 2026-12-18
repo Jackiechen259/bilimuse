@@ -46,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -104,7 +103,7 @@ fun SettingsSheet(
         sheetState = sheetState,
         containerColor = BiliPanel,
         contentColor = BiliText,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(topStart = BiliRadius.Sheet, topEnd = BiliRadius.Sheet),
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.55f),
         dragHandle = { BottomSheetDragHandle() },
@@ -167,7 +166,7 @@ fun SettingsSheet(
                             interactionSource = chipInteraction,
                             modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
                             label = { Text("$value") },
-                            shape = RoundedCornerShape(2.dp),
+                            shape = RoundedCornerShape(BiliRadius.Sm),
                             border = BorderStroke(1.dp, if (settings.concurrency == value) BiliPinkStrong else BiliLine),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BiliSelected,
@@ -204,7 +203,7 @@ fun SettingsSheet(
                                 interactionSource = chipInteraction,
                                 modifier = Modifier.pressScale(chipInteraction, pressedScale = 0.96f),
                                 label = { Text(label) },
-                                shape = RoundedCornerShape(2.dp),
+                                shape = RoundedCornerShape(BiliRadius.Sm),
                                 border = BorderStroke(1.dp, if (settings.chunkSize == bytes) BiliPinkStrong else BiliLine),
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = BiliSelected,
@@ -226,7 +225,7 @@ fun SettingsSheet(
             Spacer(Modifier.height(8.dp))
             Surface(
                 color = BiliSelected,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 border = BorderStroke(1.dp, BiliLine),
             ) {
                 val summary = if (settings.btrEnabled) {
@@ -323,7 +322,7 @@ fun SettingsSheet(
                             .pressScale(chipInteraction, pressedScale = 0.96f)
                             .testTag("theme-${option.key}"),
                         label = { Text(option.label) },
-                        shape = RoundedCornerShape(2.dp),
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, if (theme == option) BiliPinkStrong else BiliLine),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = BiliSelected,
@@ -369,7 +368,7 @@ fun SettingsSheet(
                 OutlinedButton(
                     onClick = if (update.hasOpenableUpdate) onOpenUpdate else onCheckUpdate,
                     enabled = update.status != UpdateStatus.CHECKING,
-                    shape = RoundedCornerShape(2.dp),
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     border = BorderStroke(
                         1.dp,
                         if (update.status == UpdateStatus.AVAILABLE || update.status == UpdateStatus.READY) {
@@ -428,7 +427,9 @@ private fun AccountCard(
 ) {
     Surface(
         color = BiliPanel2,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -437,8 +438,8 @@ private fun AccountCard(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (demo) BiliPink else BiliPanel2),
+                        .clip(RoundedCornerShape(BiliRadius.Md))
+                        .background(if (demo) BiliPink else BiliSurfaceRecessed),
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
@@ -485,14 +486,17 @@ private fun AccountCard(
                 when {
                     demo -> OutlinedButton(
                         onClick = onExitDemo,
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, BiliLine),
                     ) { Text("退出演示", color = BiliText, fontSize = 12.sp) }
                     user.loggedIn -> OutlinedButton(
                         onClick = onLogout,
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, BiliLine),
                     ) { Text("退出登录", color = BiliText, fontSize = 12.sp) }
                     else -> Button(
                         onClick = onLogin,
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BiliPink,
                             contentColor = BiliOnPink,
@@ -535,7 +539,8 @@ internal fun BottomSheetDragHandle() {
     Box(
         Modifier
             .padding(vertical = 10.dp)
-            .size(width = 24.dp, height = 2.dp)
+            .size(width = 36.dp, height = 4.dp)
+            .clip(CircleShape)
             .background(BiliLine),
     )
 }

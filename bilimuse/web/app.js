@@ -2830,10 +2830,6 @@ function lyricsCurrentResult() {
   return res;
 }
 
-function lyricsHasLines(res) {
-  return Boolean(res && res.status === 'ok' && Array.isArray(res.lines) && res.lines.length);
-}
-
 /** GET /api/lyrics/{bvid} 的公共查询串；duration 取播放器实际时长。 */
 function lyricsRequestQuery({ refresh = false } = {}) {
   const track = npTrack() || {};

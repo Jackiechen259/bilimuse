@@ -189,12 +189,13 @@ fun WebLoginScreen(
                         CircularProgressIndicator(color = BiliMuted, strokeWidth = 2.dp)
                     }
                 } else {
+                    val webShape = RoundedCornerShape(12.dp)
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(0.dp))
+                            .clip(webShape)
                             .background(Color.White)
-                            .border(1.dp, BiliLine, RoundedCornerShape(0.dp)),
+                            .border(1.dp, BiliLine, webShape),
                     ) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -225,12 +226,14 @@ fun WebLoginScreen(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .background(Color(0xD9111114)),
+                            .background(BiliBg.copy(alpha = 0.85f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
                             color = BiliPanel,
-                            shape = RoundedCornerShape(0.dp),
+                            shape = RoundedCornerShape(BiliRadius.Lg),
+                            shadowElevation = BiliElevation.Sheet,
+                            tonalElevation = 0.dp,
                             border = BorderStroke(1.dp, BiliLine),
                         ) {
                             Row(
@@ -253,7 +256,9 @@ fun WebLoginScreen(
             error?.let { message ->
                 Surface(
                     color = BiliDanger.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(BiliRadius.Md),
                     border = BorderStroke(1.dp, BiliDanger.copy(alpha = 0.25f)),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Row(
                         Modifier

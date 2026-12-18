@@ -1,4 +1,4 @@
-/* 动效开关与三套主题切换。 */
+/* 动效开关与四套主题切换。 */
 
 import { MOTION_KEY, THEME_COLORS, THEME_KEY, THEMES, state } from './state.js';
 
@@ -57,11 +57,11 @@ export function swapText(el, text) {
 
 export function currentTheme() {
   const value = document.documentElement.getAttribute('data-theme');
-  return THEMES.includes(value) ? value : 'ink';
+  return THEMES.includes(value) ? value : 'sky';
 }
 
 export function applyTheme(theme, { persist = true } = {}) {
-  const next = THEMES.includes(theme) ? theme : 'ink';
+  const next = THEMES.includes(theme) ? theme : 'sky';
   document.documentElement.setAttribute('data-theme', next);
   document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === next));
@@ -92,7 +92,7 @@ export function flushThemeSave({ keepalive = false } = {}) {
 }
 
 export function initTheme() {
-  let theme = 'ink';
+  let theme = 'sky';
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (THEMES.includes(saved)) theme = saved;

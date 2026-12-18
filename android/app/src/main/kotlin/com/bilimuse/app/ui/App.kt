@@ -187,7 +187,7 @@ fun BiliMuseRoot(viewModel: MainViewModel = viewModel()) {
                             containerColor = BiliPanel2,
                             contentColor = BiliText,
                             actionColor = BiliPinkText,
-                            shape = RoundedCornerShape(2.dp),
+                            shape = RoundedCornerShape(BiliRadius.Md),
                         )
                     }
                 },

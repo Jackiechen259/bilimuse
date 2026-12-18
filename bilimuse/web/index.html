@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#111114" id="theme-color" />
+  <meta name="theme-color" content="#e6f1fb" id="theme-color" />
   <!-- B 站图片 CDN 会拒绝来自 127.0.0.1 的 Referer（403）；封面 / 头像都是 <img>/background-image，
        统一不发送 Referer。页面没有任何外链，不影响其他请求。 -->
   <meta name="referrer" content="no-referrer" />
@@ -21,11 +21,11 @@
     (function () {
       var root = document.documentElement;
       var preset = root.getAttribute('data-theme');
-      if (preset !== 'ink' && preset !== 'paper' && preset !== 'cream') {
-        var theme = 'ink';
+      if (preset !== 'sky' && preset !== 'ink' && preset !== 'paper' && preset !== 'cream') {
+        var theme = 'sky';
         try {
           var saved = localStorage.getItem('bilimuse.theme');
-          if (saved === 'ink' || saved === 'paper' || saved === 'cream') theme = saved;
+          if (saved === 'sky' || saved === 'ink' || saved === 'paper' || saved === 'cream') theme = saved;
         } catch (_) { /* 无痕 / 受限 webview：用默认主题 */ }
         root.setAttribute('data-theme', theme);
       }
@@ -95,7 +95,11 @@
         <div class="theme-row">
           <span class="theme-label">界面风格</span>
           <div class="theme-switch" role="group" aria-label="界面风格">
-            <button type="button" class="theme-opt" data-theme-choice="ink" aria-pressed="true" title="深色 · 墨">
+            <button type="button" class="theme-opt" data-theme-choice="sky" aria-pressed="true" title="淡蓝">
+              <span class="theme-dot" aria-hidden="true"></span>
+              <span class="theme-name">蓝</span>
+            </button>
+            <button type="button" class="theme-opt" data-theme-choice="ink" aria-pressed="false" title="深色 · 墨">
               <span class="theme-dot" aria-hidden="true"></span>
               <span class="theme-name">墨</span>
             </button>
@@ -319,7 +323,10 @@
       </div>
       <div class="np-header-right">
         <div class="theme-switch theme-switch-compact" role="group" aria-label="界面风格">
-          <button type="button" class="theme-opt" data-theme-choice="ink" aria-pressed="true" title="深色 · 墨">
+          <button type="button" class="theme-opt" data-theme-choice="sky" aria-pressed="true" title="淡蓝">
+            <span class="theme-dot" aria-hidden="true"></span><span class="visually-hidden">淡蓝</span>
+          </button>
+          <button type="button" class="theme-opt" data-theme-choice="ink" aria-pressed="false" title="深色 · 墨">
             <span class="theme-dot" aria-hidden="true"></span><span class="visually-hidden">深色</span>
           </button>
           <button type="button" class="theme-opt" data-theme-choice="paper" aria-pressed="false" title="浅色 · 纸">
@@ -759,13 +766,25 @@
                 <span>保存在本机</span>
               </div>
               <div class="theme-grid">
-                <button class="theme-card" type="button" data-theme-choice="ink" aria-pressed="true">
+                <button class="theme-card" type="button" data-theme-choice="sky" aria-pressed="true">
+                  <span class="theme-preview theme-preview-sky" aria-hidden="true">
+                    <i class="tp-bar"></i><i class="tp-line"></i><i class="tp-line short"></i><i class="tp-dot"></i>
+                  </span>
+                  <span class="theme-card-copy">
+                    <strong>蓝 · 淡蓝</strong>
+                    <small>淡蓝底色、清透白卡，首次启动的默认风格</small>
+                  </span>
+                  <span class="theme-check" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5" /></svg>
+                  </span>
+                </button>
+                <button class="theme-card" type="button" data-theme-choice="ink" aria-pressed="false">
                   <span class="theme-preview theme-preview-ink" aria-hidden="true">
                     <i class="tp-bar"></i><i class="tp-line"></i><i class="tp-line short"></i><i class="tp-dot"></i>
                   </span>
                   <span class="theme-card-copy">
                     <strong>墨 · 深色</strong>
-                    <small>近黑表面、1px 细线，粉色只标记播放位置</small>
+                    <small>深炭层叠表面、微高光与柔和投影，粉色只标记播放位置</small>
                   </span>
                   <span class="theme-check" aria-hidden="true">
                     <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5" /></svg>
@@ -821,7 +840,7 @@
               <span class="settings-tip-icon">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2.2M12 18.8V21M21 12h-2.2M5.2 12H3M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6M18.4 18.4l-1.6-1.6M7.2 7.2 5.6 5.6" /><circle cx="12" cy="12" r="4" /></svg>
               </span>
-              <p>三套主题共用同一套扁平层级；粉色只出现在播放、进度与选中项。选择会立刻生效，只保存在本机。</p>
+              <p>四套主题共用同一套触感扁平层级；粉色只出现在播放、进度与选中项。选择会立刻生效，只保存在本机。</p>
             </div>
           </section>
 

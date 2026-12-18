@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +79,7 @@ internal fun LyricsSourceSheet(
         sheetState = sheetState,
         containerColor = BiliPanel,
         contentColor = BiliText,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(topStart = BiliRadius.Sheet, topEnd = BiliRadius.Sheet),
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.55f),
         dragHandle = { BottomSheetDragHandle() },
@@ -173,7 +174,7 @@ private fun SourceOptionRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Sm))
             .clickable(
                 enabled = available,
                 interactionSource = interactionSource,
@@ -249,8 +250,10 @@ internal fun LyricsSearchDialog(
     }
     MotionDialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(BiliRadius.Dialog),
             color = BiliPanel,
+            shadowElevation = BiliElevation.Dialog,
+            tonalElevation = 0.dp,
             border = BorderStroke(1.dp, BiliLine),
             modifier = Modifier
                 .fillMaxWidth()
@@ -279,7 +282,14 @@ internal fun LyricsSearchDialog(
                     onValueChange = { query = it },
                     singleLine = true,
                     placeholder = { Text("歌名 歌手", color = BiliMuted) },
-                    shape = RoundedCornerShape(2.dp),
+                    shape = RoundedCornerShape(BiliRadius.Sm),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BiliPinkStrong,
+                        unfocusedBorderColor = BiliLine,
+                        focusedContainerColor = BiliPanel2,
+                        unfocusedContainerColor = BiliPanel2,
+                        cursorColor = BiliPinkStrong,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -338,7 +348,7 @@ private fun SearchCandidateRow(candidate: LyricsCandidate, onClick: () -> Unit) 
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Sm))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

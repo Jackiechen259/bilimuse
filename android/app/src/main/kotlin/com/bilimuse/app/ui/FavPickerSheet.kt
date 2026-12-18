@@ -52,7 +52,9 @@ fun FavPickerSheet(
                 .fillMaxWidth()
                 .widthIn(max = 390.dp),
             color = BiliPanel2,
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(BiliRadius.Dialog),
+            shadowElevation = BiliElevation.Dialog,
+            tonalElevation = 0.dp,
             border = BorderStroke(1.dp, BiliLine),
         ) {
             Column(
@@ -202,7 +204,7 @@ fun FavPickerSheet(
                     Button(
                         onClick = onSave,
                         enabled = !state.loading && !state.saving && state.folders.isNotEmpty(),
-                        shape = RoundedCornerShape(2.dp),
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BiliPink,
                             contentColor = BiliOnPink,

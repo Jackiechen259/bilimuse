@@ -26,7 +26,7 @@ class SettingsPatch(BaseModel):
     lyrics_netease: bool | None = None
     lyrics_qq: bool | None = None
     hidden_folders: list[int] | None = None
-    theme: Literal["ink", "paper", "cream"] | None = None
+    theme: Literal["sky", "ink", "paper", "cream"] | None = None
     force_motion: bool | None = None
 
 

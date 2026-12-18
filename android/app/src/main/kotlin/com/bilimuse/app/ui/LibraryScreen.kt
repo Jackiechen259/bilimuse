@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -183,7 +184,7 @@ fun LibraryScreen(
                     .focusRequester(focusRequester),
                 placeholder = { Text("在收藏夹内搜索…", color = BiliMuted) },
                 singleLine = true,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 leadingIcon = {
                     Icon(Icons.Filled.Search, contentDescription = null, tint = BiliMuted)
                 },
@@ -434,9 +435,9 @@ private fun LibraryTopBar(
         }
         OutlinedButton(
             onClick = onOpenBiliSearch,
-            shape = RoundedCornerShape(2.dp),
+            shape = RoundedCornerShape(BiliRadius.Sm),
             border = BorderStroke(1.dp, BiliLine),
-            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             modifier = Modifier
                 .padding(end = 2.dp)
                 .height(30.dp),
@@ -483,7 +484,7 @@ private fun AccountAvatar(user: UserInfo, demo: Boolean, onClick: () -> Unit) {
             .padding(start = 2.dp, end = 4.dp)
             .size(36.dp)
             .pressScale(interactionSource, pressedScale = 0.88f)
-            .clip(RoundedCornerShape(2.dp))
+            .clip(RoundedCornerShape(BiliRadius.Sm))
             .background(if (demo) BiliPink else BiliPanel2)
             .clickable(
                 interactionSource = interactionSource,
@@ -493,7 +494,7 @@ private fun AccountAvatar(user: UserInfo, demo: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         when {
-            demo -> Text("♪", color = Color.White, fontWeight = FontWeight.Bold)
+            demo -> Text("♪", color = BiliOnPink, fontWeight = FontWeight.Bold)
             user.face.isNotBlank() -> AsyncImage(
                 model = user.face,
                 contentDescription = "账号",
@@ -674,6 +675,7 @@ private fun EmptyOrError(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = onRetry,
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BiliPink,
                         contentColor = BiliOnPink,
@@ -692,6 +694,7 @@ private fun EmptyOrError(
                 Spacer(Modifier.height(20.dp))
                 Button(
                     onClick = onLogin,
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BiliPink,
                         contentColor = BiliOnPink,
@@ -701,6 +704,7 @@ private fun EmptyOrError(
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onDemo,
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     modifier = Modifier.fillMaxWidth(0.7f),
                     border = BorderStroke(1.dp, BiliLine),
                 ) { Text("先玩演示模式", color = BiliText) }
@@ -715,6 +719,7 @@ private fun EmptyOrError(
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = onManageFolders,
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BiliPink,
                         contentColor = BiliOnPink,
@@ -731,7 +736,7 @@ private fun EmptyOrError(
                 Spacer(Modifier.height(14.dp))
                 OutlinedButton(
                     onClick = onClearSearch,
-                    shape = RoundedCornerShape(2.dp),
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     border = BorderStroke(1.dp, BiliLine),
                 ) { Text("清空搜索", color = BiliText) }
             } else if (state.demo) {
@@ -885,35 +890,46 @@ private fun TrackRow(
         isCurrent -> 2
         else -> 0
     }
-    Row(
+    val rowShape = RoundedCornerShape(BiliRadius.Md)
+    Box(
         modifier
             .fillMaxWidth()
-            .background(background)
-            .drawBehind {
-                val dividerH = 1.dp.toPx()
-                drawRect(
-                    color = lineSoftColor,
-                    topLeft = Offset(0f, size.height - dividerH),
-                    size = Size(size.width, dividerH),
-                )
-                if (accentLine > 0.001f) {
-                    val h = size.height * accentLine
-                    drawRect(
-                        color = accentColor.copy(alpha = accentLine),
-                        topLeft = Offset(0f, (size.height - h) / 2f),
-                        size = Size(2.dp.toPx(), h),
-                    )
-                }
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .pressScale(interactionSource, pressedScale = 0.99f)
-            .padding(start = 16.dp, end = if (editMode || !canEdit) 16.dp else 6.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 10.dp, vertical = 2.dp),
     ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .background(background)
+                .drawBehind {
+                    if (!isCurrent && !selected) {
+                        val dividerH = 1.dp.toPx()
+                        drawRect(
+                            color = lineSoftColor,
+                            topLeft = Offset(12.dp.toPx(), size.height - dividerH),
+                            size = Size((size.width - 24.dp.toPx()).coerceAtLeast(0f), dividerH),
+                        )
+                    }
+                    if (accentLine > 0.001f) {
+                        val h = (size.height - 20.dp.toPx()).coerceAtLeast(16.dp.toPx()) * accentLine
+                        val barW = 3.dp.toPx()
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = accentLine),
+                            topLeft = Offset(5.dp.toPx(), (size.height - h) / 2f),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                )
+                .pressScale(interactionSource, pressedScale = 0.99f)
+                .padding(start = 14.dp, end = if (editMode || !canEdit) 12.dp else 4.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         if (editMode) {
             Checkbox(
                 checked = selected,
@@ -929,7 +945,7 @@ private fun TrackRow(
         CoverArt(
             item.cover,
             48.dp,
-            0.dp,
+            BiliRadius.Xs,
         )
         Column(
             Modifier
@@ -1006,6 +1022,7 @@ private fun TrackRow(
                 }
             }
         }
+        }
     }
 }
 
@@ -1020,15 +1037,19 @@ private fun EditActionBar(
 ) {
     Surface(
         color = BiliPanel,
-        shape = RoundedCornerShape(0.dp),
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(BiliRadius.Md),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
+        border = BorderStroke(1.dp, BiliLine),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Column {
-            HorizontalDivider(color = BiliLineSoft)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(
@@ -1053,7 +1074,7 @@ private fun EditActionBar(
                 OutlinedButton(
                     onClick = onRemoveSelected,
                     enabled = selectedCount > 0 && !removing,
-                    shape = RoundedCornerShape(2.dp),
+                    shape = RoundedCornerShape(BiliRadius.Sm),
                     border = BorderStroke(
                         1.dp,
                         if (selectedCount > 0 && !removing) BiliDanger else BiliLine,
@@ -1076,7 +1097,6 @@ private fun EditActionBar(
                     Text("完成", color = BiliPinkText, fontSize = 12.sp)
                 }
             }
-            HorizontalDivider(color = BiliLineSoft)
         }
     }
 }
@@ -1103,7 +1123,9 @@ private fun RemoveConfirmDialog(
                 .fillMaxWidth()
                 .widthIn(max = 360.dp),
             color = BiliPanel2,
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(BiliRadius.Dialog),
+            shadowElevation = BiliElevation.Dialog,
+            tonalElevation = 0.dp,
             border = BorderStroke(1.dp, BiliLine),
         ) {
             Column(
@@ -1129,7 +1151,7 @@ private fun RemoveConfirmDialog(
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onConfirm,
-                        shape = RoundedCornerShape(2.dp),
+                        shape = RoundedCornerShape(BiliRadius.Sm),
                         border = BorderStroke(1.dp, BiliDanger),
                     ) {
                         Text("确认移除", color = BiliDanger)

@@ -24,8 +24,8 @@ export const DEFAULT_PREFERENCES = { volume: 0.9, autoplayNext: true };
    真源是服务端 settings.json（桌面版端口随机，localStorage 会丢），
    这里同时缓存一份到 localStorage，让 <head> 的内联脚本首帧就能上色。 */
 export const THEME_KEY = 'bilimuse.theme';
-export const THEMES = ['ink', 'paper', 'cream'];
-export const THEME_COLORS = { ink: '#111114', paper: '#ffffff', cream: '#f2ebdf' };
+export const THEMES = ['sky', 'ink', 'paper', 'cream'];
+export const THEME_COLORS = { sky: '#e6f1fb', ink: '#111216', paper: '#f6f7f9', cream: '#f2ebdf' };
 
 export const SHUFFLE_CACHE_MAX = 12;
 

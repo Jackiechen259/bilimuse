@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,16 +124,20 @@ internal fun SeekSection(
                 inactiveTickColor = Color.Transparent,
             ),
             thumb = {
-                Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier
-                            .size(10.dp)
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    Surface(
+                        modifier = Modifier
+                            .size(12.dp)
                             .graphicsLayer {
                                 scaleX = dragScale
                                 scaleY = dragScale
-                            }
-                            .background(accent, CircleShape),
-                    )
+                            },
+                        shape = CircleShape,
+                        color = accent,
+                        shadowElevation = 2.dp,
+                        tonalElevation = 0.dp,
+                        border = BorderStroke(2.dp, BiliPanel2),
+                    ) {}
                 }
             },
             // 自绘轨道：隐藏 Material3 默认的末端停止点；活动轨道一直铺到圆点下面，
@@ -146,17 +152,20 @@ internal fun SeekSection(
                     Canvas(
                         Modifier
                             .fillMaxWidth()
-                            .height(2.dp),
+                            .height(4.dp),
                     ) {
-                        drawRect(
+                        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(
                             color = trackColor,
                             size = size,
+                            cornerRadius = radius,
                         )
                         val active = size.width * sliderState.value.coerceIn(0f, 1f)
                         if (active > 0.5f) {
-                            drawRect(
+                            drawRoundRect(
                                 color = accent,
                                 size = Size(active, size.height),
+                                cornerRadius = radius,
                             )
                         }
                     }
@@ -309,6 +318,8 @@ private fun PlayPauseButton(
             shape = CircleShape,
             color = accent,
             contentColor = BiliOnPink,
+            shadowElevation = BiliElevation.Fab,
+            tonalElevation = 0.dp,
             interactionSource = interactionSource,
             modifier = Modifier
                 .size(64.dp)

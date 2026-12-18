@@ -50,9 +50,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -141,7 +143,7 @@ fun BiliSearchScreen(
                     .focusRequester(focusRequester),
                 placeholder = { Text("搜索 B 站视频、歌曲、UP 主…", color = BiliMuted) },
                 singleLine = true,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 leadingIcon = {
                     Icon(Icons.Filled.Search, contentDescription = null, tint = BiliMuted)
                 },
@@ -173,7 +175,7 @@ fun BiliSearchScreen(
                     onSubmit()
                 },
                 enabled = state.query.isNotBlank() && !state.loading,
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BiliPink,
@@ -209,7 +211,7 @@ fun BiliSearchScreen(
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = onSubmit,
-                            shape = RoundedCornerShape(2.dp),
+                            shape = RoundedCornerShape(BiliRadius.Sm),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = BiliPink,
                                 contentColor = BiliOnPink,
@@ -323,39 +325,49 @@ private fun SearchResultRow(
     )
     val accentColor = BiliPinkStrong
     val lineSoftColor = BiliLineSoft
-    Row(
+    Box(
         Modifier
             .fillMaxWidth()
-            .background(background)
-            .drawBehind {
-                val dividerH = 1.dp.toPx()
-                drawRect(
-                    color = lineSoftColor,
-                    topLeft = Offset(0f, size.height - dividerH),
-                    size = Size(size.width, dividerH),
-                )
-                if (accentLine > 0.001f) {
-                    val h = size.height * accentLine
-                    drawRect(
-                        color = accentColor.copy(alpha = accentLine),
-                        topLeft = Offset(0f, (size.height - h) / 2f),
-                        size = Size(2.dp.toPx(), h),
-                    )
-                }
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptics.tick()
-                    onClick()
-                },
-            )
-            .pressScale(interactionSource, pressedScale = 0.99f)
-            .padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 10.dp, vertical = 2.dp),
     ) {
-        CoverArt(item.cover, 48.dp, 0.dp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(BiliRadius.Md))
+                .background(background)
+                .drawBehind {
+                    if (!isCurrent) {
+                        val dividerH = 1.dp.toPx()
+                        drawRect(
+                            color = lineSoftColor,
+                            topLeft = Offset(12.dp.toPx(), size.height - dividerH),
+                            size = Size((size.width - 24.dp.toPx()).coerceAtLeast(0f), dividerH),
+                        )
+                    }
+                    if (accentLine > 0.001f) {
+                        val h = (size.height - 20.dp.toPx()).coerceAtLeast(16.dp.toPx()) * accentLine
+                        val barW = 3.dp.toPx()
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = accentLine),
+                            topLeft = Offset(5.dp.toPx(), (size.height - h) / 2f),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = {
+                        haptics.tick()
+                        onClick()
+                    },
+                )
+                .pressScale(interactionSource, pressedScale = 0.99f)
+                .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverArt(item.cover, 48.dp, BiliRadius.Xs)
         Column(
             Modifier
                 .weight(1f)
@@ -412,7 +424,7 @@ private fun SearchResultRow(
                 haptics.tick()
                 onAddToFavorites()
             },
-            shape = RoundedCornerShape(2.dp),
+            shape = RoundedCornerShape(BiliRadius.Sm),
             border = BorderStroke(1.dp, BiliLine),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             modifier = Modifier.height(32.dp),
@@ -425,6 +437,7 @@ private fun SearchResultRow(
             )
             Spacer(Modifier.width(3.dp))
             Text("收藏", color = BiliText, fontSize = 12.sp)
+        }
         }
     }
 }

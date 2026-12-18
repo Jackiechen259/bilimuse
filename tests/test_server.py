@@ -292,7 +292,7 @@ def test_index_injects_saved_theme(api):
     assert api.post("/api/settings", json={"theme": "cream"}).status_code == 200
     html = api.get("/").text
     assert 'data-theme="cream"' in html
-    assert "preset !== 'ink'" in html
+    assert "preset !== 'sky'" in html
     api.post("/api/settings", json={"theme": "ink"})
 
 

@@ -357,7 +357,7 @@ async def index() -> HTMLResponse:
         attrs.append(f'class="{classes}"')
     if settings.theme in THEMES:
         # 桌面版端口随机，localStorage 保不住主题；由服务端在首帧注入，
-        # 避免每次启动先闪一下墨色再切到纸 / 米。
+        # 避免每次启动先闪一下默认淡蓝再切到墨 / 纸 / 米。
         attrs.append(f'data-theme="{settings.theme}"')
     if settings.force_motion:
         # 同上：动效设置也要在首帧生效，否则会先按系统的「减少动态效果」渲染一帧。

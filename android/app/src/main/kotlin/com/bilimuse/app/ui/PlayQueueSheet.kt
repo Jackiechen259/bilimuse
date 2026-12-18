@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -99,7 +100,7 @@ fun PlayQueueSheet(
         contentColor = BiliText,
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(topStart = BiliRadius.Sheet, topEnd = BiliRadius.Sheet),
         dragHandle = { BottomSheetDragHandle() },
     ) {
         Column(
@@ -314,7 +315,7 @@ private fun QueueRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(0.dp))
+            .clip(RoundedCornerShape(BiliRadius.Md))
             .background(background)
             .clickable(
                 interactionSource = interactionSource,
@@ -328,12 +329,13 @@ private fun QueueRow(
     ) {
         Box(
             Modifier
-                .width(2.dp)
-                .height(42.dp)
+                .width(3.dp)
+                .height(34.dp)
                 .graphicsLayer {
                     scaleY = indicator.coerceAtLeast(0.001f)
                     alpha = indicator
                 }
+                .clip(CircleShape)
                 .background(BiliPinkStrong),
         )
         Spacer(Modifier.width(9.dp))
@@ -352,7 +354,7 @@ private fun QueueRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        CoverArt(item.cover, 42.dp, corner = 0.dp)
+        CoverArt(item.cover, 42.dp, corner = BiliRadius.Xs)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(

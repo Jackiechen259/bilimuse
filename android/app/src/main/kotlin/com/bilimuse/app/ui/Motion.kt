@@ -261,7 +261,7 @@ fun Modifier.pressScale(
  */
 @Composable
 fun Modifier.skeleton(
-    shape: Shape = RoundedCornerShape(0.dp),
+    shape: Shape = RoundedCornerShape(BiliRadius.Xs),
 ): Modifier {
     val motion = LocalMotion.current
     val base = BiliPanel2

@@ -5,17 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>BiliMuse</title>
     <style>
-      /* Flat Press：与 bilimuse/web/style.css 的 ink 主题保持同步。 */
+      /* Flat Press 2.0：与 bilimuse/web/style.css 的 sky（默认淡蓝）主题保持同步。 */
       :root {
-        --bg: #111114;
-        --surface: #17171a;
-        --hover: #232327;
-        --line: #2a2a2f;
+        --bg: #e6f1fb;
+        --surface: #f8fbff;
+        --hover: #e9f3fc;
+        --line: #c6daee;
         --accent: #fb7299;
         --on-accent: #1a0a10;
-        --text: #f4f3f1;
-        --muted: #86858f;
-        --danger: #ff6b6b;
+        --text: #0f1b2d;
+        --muted: #4f6379;
+        --danger: #c62828;
+        --shadow-xs: 0 1px 2px rgba(15, 40, 70, 0.07), 0 1px 1px rgba(15, 40, 70, 0.04);
+        --shadow-accent: 0 4px 14px rgba(214, 54, 105, 0.28), 0 1px 3px rgba(214, 54, 105, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.35);
         --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
       }
 
@@ -71,7 +73,8 @@
       .chrome-mark {
         width: 24px;
         height: 24px;
-        border-radius: 0;
+        border-radius: 6px;
+        box-shadow: var(--shadow-xs);
       }
 
       .chrome-name {
@@ -106,7 +109,7 @@
         height: 30px;
         display: grid;
         place-items: center;
-        border-radius: 2px;
+        border-radius: 6px;
         color: var(--muted);
         transition: background 0.12s ease, color 0.12s ease, transform 0.12s var(--ease-out);
       }
@@ -162,6 +165,8 @@
       .mark {
         width: 96px;
         height: 96px;
+        border-radius: 20px;
+        box-shadow: var(--shadow-accent);
       }
 
       h1 {
@@ -185,13 +190,14 @@
         align-items: center;
         gap: 9px;
         margin-top: 10px;
-        padding: 9px 16px;
+        padding: 9px 18px;
         border: 1px solid var(--line);
-        border-radius: 2px;
+        border-radius: 999px;
         background: var(--surface);
         color: var(--muted);
         font-size: 12.5px;
         max-width: 560px;
+        box-shadow: var(--shadow-xs);
         transition: color 0.16s ease, border-color 0.16s ease;
         animation: splash-up 0.42s var(--ease-out) 0.2s both;
       }
@@ -199,6 +205,7 @@
       .status.error {
         color: var(--danger);
         border-color: var(--danger);
+        border-radius: 10px;
         line-height: 1.7;
         text-align: left;
         white-space: pre-wrap;
@@ -206,22 +213,23 @@
       }
 
       .dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 0;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
         background: var(--accent);
       }
 
       .status.error .dot { display: none; }
 
-      /* 启动进度：贴着标题栏底边的一条 2px 粉色轨 */
+      /* 启动进度：贴着标题栏底边的一条 3px 圆角粉色轨 */
       .bar {
         position: fixed;
         left: 0;
         top: 40px;
         z-index: 2;
-        height: 2px;
+        height: 3px;
         width: 26%;
+        border-radius: 999px;
         background: var(--accent);
         animation: slide 0.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
         pointer-events: none;
@@ -264,7 +272,7 @@
     <header class="chrome" data-tauri-drag-region="deep">
       <div class="chrome-brand">
         <svg class="chrome-mark" viewBox="0 0 108 108" aria-hidden="true">
-          <rect width="108" height="108" fill="#FB7299" />
+          <rect width="108" height="108" rx="22" fill="#FB7299" />
           <g transform="translate(-0.5 1)" fill="#1A0A10">
             <ellipse cx="43.5" cy="66" rx="9.4" ry="7.1" transform="rotate(-20 43.5 66)" />
             <ellipse cx="64" cy="62" rx="9.4" ry="7.1" transform="rotate(-20 64 62)" />
@@ -302,7 +310,7 @@
       <main class="splash">
         <div class="mark-wrap">
           <svg class="mark" viewBox="0 0 108 108" fill="none" aria-hidden="true">
-            <rect width="108" height="108" fill="#FB7299" />
+            <rect width="108" height="108" rx="22" fill="#FB7299" />
             <g transform="translate(-0.5 1)" fill="#1A0A10">
               <ellipse cx="43.5" cy="66" rx="9.4" ry="7.1" transform="rotate(-20 43.5 66)" />
               <ellipse cx="64" cy="62" rx="9.4" ry="7.1" transform="rotate(-20 64 62)" />

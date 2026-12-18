@@ -60,7 +60,9 @@ fun UpdateDialog(
                 .fillMaxWidth()
                 .widthIn(max = 390.dp),
             color = BiliPanel,
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(BiliRadius.Dialog),
+            shadowElevation = BiliElevation.Dialog,
+            tonalElevation = 0.dp,
             border = BorderStroke(1.dp, BiliLine),
         ) {
             Column(
@@ -168,7 +170,7 @@ private fun AvailableSection(onDownload: () -> Unit, onDismiss: () -> Unit) {
             Button(
                 onClick = onDownload,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BiliPink,
                     contentColor = BiliOnPink,
@@ -199,7 +201,7 @@ private fun DownloadingSection(state: UpdateUiState, onCancel: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
-                .clip(RoundedCornerShape(0.dp)),
+                .clip(RoundedCornerShape(999.dp)),
             color = BiliPinkText,
             trackColor = BiliLine,
         )
@@ -247,7 +249,7 @@ private fun ReadySection(
             onClick = { state.apkFile?.let(onInstall) },
             enabled = state.apkFile != null,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(2.dp),
+            shape = RoundedCornerShape(BiliRadius.Sm),
             colors = ButtonDefaults.buttonColors(
                 containerColor = BiliPink,
                 contentColor = BiliOnPink,
@@ -290,7 +292,7 @@ private fun FailedSection(
             Button(
                 onClick = onRetry,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BiliPink,
                     contentColor = BiliOnPink,

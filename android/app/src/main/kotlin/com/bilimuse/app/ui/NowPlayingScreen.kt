@@ -54,11 +54,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,11 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -205,7 +198,8 @@ fun NowPlayingScreen(
                 Box(
                     Modifier
                         .padding(top = 6.dp, bottom = 2.dp)
-                        .size(width = 24.dp, height = 2.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
                         .background(BiliLine),
                 )
                 NowPlayingTopBar(
@@ -482,7 +476,7 @@ private fun LyricsToggleButton(
         Box(
             Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(RoundedCornerShape(BiliRadius.Sm))
                 .background(if (active) BiliSelected else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
@@ -495,8 +489,9 @@ private fun LyricsToggleButton(
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(2.dp)
+                    .padding(bottom = 2.dp)
+                    .size(width = 16.dp, height = 2.5.dp)
+                    .clip(CircleShape)
                     .background(if (active) BiliPinkStrong else Color.Transparent),
             )
         }
@@ -529,11 +524,11 @@ private fun CoverHero(
         }
     }
 
-    val shape = RoundedCornerShape(0.dp)
-    val spine = BiliPinkStrong
+    val shape = RoundedCornerShape(BiliRadius.Lg)
     Box(
         modifier
             .graphicsLayer { translationX = dragX.value }
+            .shadow(elevation = BiliElevation.Hero, shape = shape, clip = false)
             .clip(shape)
             .background(BiliPink)
             .border(1.dp, BiliLine, shape)
@@ -575,15 +570,7 @@ private fun CoverHero(
                     onTogglePlay()
                 },
             )
-            .pressScale(interactionSource, pressedScale = 0.985f)
-            .drawBehind {
-                if (playing) {
-                    drawRect(
-                        color = spine,
-                        size = Size(2.dp.toPx(), size.height),
-                    )
-                }
-            },
+            .pressScale(interactionSource, pressedScale = 0.985f),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(
@@ -636,10 +623,12 @@ private fun CoverHero(
             exit = fadeOut(motion.tween(MotionTokens.Base, easing = MotionEase.In)),
         ) {
             Surface(
-                color = BiliBg,
-                shape = RoundedCornerShape(2.dp),
+                color = BiliPanel2,
+                shape = CircleShape,
+                shadowElevation = 6.dp,
+                tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, BiliLine),
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(56.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

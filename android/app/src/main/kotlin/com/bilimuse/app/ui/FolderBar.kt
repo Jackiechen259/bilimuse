@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -105,9 +107,9 @@ internal fun folderSwitchDirection(
 }
 
 /**
- * Flat Press 顶部收藏夹导轨：
- * - 自然字宽横排标签 + 连续滑动 2dp 粉色 Playhead 底轨
- * - 正在后台播放但未选中的收藏夹保留 4dp 方形粉色点标记
+ * Flat Press 2.0 顶部收藏夹导轨：
+ * - 自然字宽横排标签 + 连续滑动 3dp 圆角粉色 Playhead 底轨
+ * - 正在后台播放但未选中的收藏夹保留 5dp 圆形粉色点标记
  * - 右侧固定快速展开键，收藏夹多时一键打开完整清单
  */
 @Composable
@@ -225,11 +227,12 @@ internal fun FolderTabBar(
                                 .coerceAtLeast(16.dp.toPx())
                                 .coerceAtMost(w)
                             val barLeft = indicatorLeft.value + (w - barWidth) / 2f
-                            val barHeight = 2.dp.toPx()
-                            drawRect(
+                            val barHeight = 3.dp.toPx()
+                            drawRoundRect(
                                 color = playheadColor,
                                 topLeft = Offset(barLeft, size.height - barHeight),
                                 size = Size(barWidth, barHeight),
+                                cornerRadius = CornerRadius(barHeight / 2f, barHeight / 2f),
                             )
                         }
                     },
@@ -301,7 +304,7 @@ internal fun FolderTabBar(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(RoundedCornerShape(BiliRadius.Sm))
                 .clickable(
                     interactionSource = pickerInteraction,
                     indication = null,
@@ -381,7 +384,8 @@ private fun FolderTabItem(
             if (playingIndicator) {
                 Box(
                     Modifier
-                        .size(4.dp)
+                        .size(5.dp)
+                        .clip(CircleShape)
                         .background(BiliPinkStrong),
                 )
                 Spacer(Modifier.width(5.dp))
@@ -444,7 +448,7 @@ internal fun FolderPickerSheet(
         sheetState = sheetState,
         containerColor = BiliPanel,
         contentColor = BiliText,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(topStart = BiliRadius.Sheet, topEnd = BiliRadius.Sheet),
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.55f),
         dragHandle = { BottomSheetDragHandle() },
@@ -515,60 +519,72 @@ internal fun FolderPickerSheet(
                     val lineSoftColor = BiliLineSoft
                     val playheadColor = BiliPinkStrong
 
-                    Row(
-                        modifier = Modifier
+                    Box(
+                        Modifier
                             .fillMaxWidth()
-                            .testTag("folder-picker-row-${folder.id}")
-                            .semantics { selected = isSelected }
-                            .background(if (isSelected) BiliSelected else Color.Transparent)
-                            .drawBehind {
-                                val dividerH = 1.dp.toPx()
-                                drawRect(
-                                    color = lineSoftColor,
-                                    topLeft = Offset(0f, size.height - dividerH),
-                                    size = Size(size.width, dividerH),
-                                )
-                                if (isSelected) {
-                                    drawRect(
-                                        color = playheadColor,
-                                        topLeft = Offset.Zero,
-                                        size = Size(2.dp.toPx(), size.height),
-                                    )
-                                }
-                            }
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = {
-                                    haptics.tick()
-                                    onSelect(folder)
-                                },
-                            )
-                            .pressScale(interactionSource, pressedScale = 0.99f)
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
                     ) {
-                        Text(
-                            text = folder.title.ifBlank { "未命名收藏夹" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) BiliPinkText else BiliText,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isFolderPlaying) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("folder-picker-row-${folder.id}")
+                                .semantics { selected = isSelected }
+                                .clip(RoundedCornerShape(BiliRadius.Md))
+                                .background(if (isSelected) BiliSelected else Color.Transparent)
+                                .drawBehind {
+                                    if (!isSelected) {
+                                        val dividerH = 1.dp.toPx()
+                                        drawRect(
+                                            color = lineSoftColor,
+                                            topLeft = Offset(12.dp.toPx(), size.height - dividerH),
+                                            size = Size((size.width - 24.dp.toPx()).coerceAtLeast(0f), dividerH),
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        val barW = 3.dp.toPx()
+                                        val barH = (size.height - 16.dp.toPx()).coerceAtLeast(16.dp.toPx())
+                                        drawRoundRect(
+                                            color = playheadColor,
+                                            topLeft = Offset(5.dp.toPx(), (size.height - barH) / 2f),
+                                            size = Size(barW, barH),
+                                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                                        )
+                                    }
+                                }
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                    onClick = {
+                                        haptics.tick()
+                                        onSelect(folder)
+                                    },
+                                )
+                                .pressScale(interactionSource, pressedScale = 0.99f)
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = folder.title.ifBlank { "未命名收藏夹" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) BiliPinkText else BiliText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isFolderPlaying) {
+                                Spacer(Modifier.width(10.dp))
+                                PlayingBars(active = isPlaying)
+                            }
                             Spacer(Modifier.width(10.dp))
-                            PlayingBars(active = isPlaying)
+                            Text(
+                                text = "${folder.count} 个视频",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = if (isSelected) BiliPinkText else BiliMuted,
+                            )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "${folder.count} 个视频",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = if (isSelected) BiliPinkText else BiliMuted,
-                        )
                     }
                 }
             }

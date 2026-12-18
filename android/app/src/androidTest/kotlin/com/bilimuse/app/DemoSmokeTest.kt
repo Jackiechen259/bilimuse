@@ -86,9 +86,9 @@ class DemoSmokeTest {
 
         compose.onNodeWithContentDescription("设置").performClick()
         waitForText("界面风格")
-        // 设置页很长，先把主题芯片下方的说明文字滚进视野，保证三枚芯片完整可点。
+        // 设置页很长，先把主题芯片下方的说明文字滚进视野，保证四枚芯片完整可点。
         compose.onNodeWithText("粉色只出现在播放、进度与选中项").performScrollTo()
-        for (tag in listOf("theme-paper", "theme-cream", "theme-ink")) {
+        for (tag in listOf("theme-paper", "theme-cream", "theme-ink", "theme-sky")) {
             compose.onNodeWithTag(tag).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasTestTag(tag) and isSelected()).fetchSemanticsNodes().isNotEmpty()

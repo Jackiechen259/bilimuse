@@ -45,7 +45,7 @@ def atomic_write_text(
 
 APP_NAME = "bilimuse"
 VERSION = "0.2.7"
-THEMES = ("ink", "paper", "cream")
+THEMES = ("sky", "ink", "paper", "cream")
 
 
 def _default_config_dir() -> Path:
@@ -147,7 +147,7 @@ class Settings:
     # 收藏夹显示：存被隐藏的收藏夹 ID，新收藏夹默认可见
     hidden_folders: list[int] = field(default_factory=list)
 
-    # 界面风格：墨 / 纸 / 米。None = 还没选过，前端会沿用本机缓存并回写。
+    # 界面风格：淡蓝 / 墨 / 纸 / 米。None = 还没选过，前端沿用默认淡蓝或本机缓存并回写。
     theme: str | None = None
 
     # 界面动效：忽略系统的「减少动态效果」，始终播放过渡。

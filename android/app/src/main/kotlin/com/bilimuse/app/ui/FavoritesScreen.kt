@@ -219,7 +219,9 @@ private fun FavoritesSummary(
 ) {
     Surface(
         color = BiliPanel2,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -297,7 +299,7 @@ private fun BulkFolderButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(BiliRadius.Sm),
         border = BorderStroke(
             width = 1.dp,
             color = if (enabled) accent.copy(alpha = 0.45f) else BiliLine,
@@ -323,7 +325,9 @@ private fun FolderListCard(
 ) {
     Surface(
         color = BiliPanel,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -376,7 +380,9 @@ private fun LoadingState() {
 private fun LoginPrompt(onLogin: () -> Unit) {
     Surface(
         color = BiliPanel,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -397,6 +403,7 @@ private fun LoginPrompt(onLogin: () -> Unit) {
             Spacer(Modifier.height(18.dp))
             Button(
                 onClick = onLogin,
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BiliPink,
                     contentColor = BiliOnPink,
@@ -410,7 +417,9 @@ private fun LoginPrompt(onLogin: () -> Unit) {
 private fun EmptyState(demo: Boolean, onRefresh: () -> Unit) {
     Surface(
         color = BiliPanel,
-        shape = RoundedCornerShape(0.dp),
+        shape = RoundedCornerShape(12.dp),
+        shadowElevation = BiliElevation.Card,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, BiliLine),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -438,6 +447,7 @@ private fun EmptyState(demo: Boolean, onRefresh: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
                 onClick = onRefresh,
+                shape = RoundedCornerShape(BiliRadius.Sm),
                 border = BorderStroke(1.dp, BiliLine),
             ) { Text("刷新收藏夹", color = BiliText) }
         }

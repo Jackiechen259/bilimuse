@@ -1820,6 +1820,6 @@ private val DEMO_LINES = listOf(
     LyricsLine(17_000L, "关闭多线程，缓冲会明显变慢"),
     LyricsLine(22_000L, "歌词来自本机演示数据"),
     LyricsLine(27_000L, "不访问网络，也不属于任何歌曲"),
-    LyricsLine(32_000L, "打开设置可以切换三套界面风格"),
+    LyricsLine(32_000L, "打开设置可以切换四套界面风格"),
     LyricsLine(37_000L, "按 L 可以随时收起歌词"),
 )
