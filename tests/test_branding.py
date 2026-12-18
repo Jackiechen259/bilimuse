@@ -17,6 +17,7 @@ DESKTOP_SPLASH = ROOT / "desktop" / "web" / "index.html"
 WEB_DIR = ROOT / "bilimuse" / "web"
 ANDROID_DRAWABLES = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable"
 ANDROID_COLORS = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "colors.xml"
+ANDROID_THEMES = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "themes.xml"
 ANDROID_COMPONENTS = (
     ROOT / "android" / "app" / "src" / "main" / "kotlin" / "com" / "bilimuse" / "app" / "ui" / "Components.kt"
 )
@@ -165,13 +166,19 @@ def test_android_drawables_and_compose_brand_logo_are_unified() -> None:
         _assert_no_legacy(xml, name)
 
     splash = (ANDROID_DRAWABLES / "ic_splash.xml").read_text(encoding="utf-8")
-    assert "#FB7299" in splash.upper()
+    # 启动页前景只保留白色小电视音符；粉色背景由主题 splash_background 铺满。
+    assert 'fillColor="#FB7299"' not in splash
     assert "#FFFFFF" in splash.upper()
     _assert_tv_mark_geometry(splash, "ic_splash.xml")
     _assert_no_legacy(splash, "ic_splash.xml")
 
     colors_xml = ANDROID_COLORS.read_text(encoding="utf-8").lower()
     assert '<color name="ic_launcher_background">#fb7299</color>' in colors_xml
+    assert '<color name="splash_background">#fb7299</color>' in colors_xml
+
+    themes_xml = ANDROID_THEMES.read_text(encoding="utf-8")
+    assert "windowSplashScreenBackground\">@color/splash_background<" in themes_xml
+    assert "windowSplashScreenAnimatedIcon\">@drawable/ic_splash<" in themes_xml
 
     components = ANDROID_COMPONENTS.read_text(encoding="utf-8")
     start = components.index("fun BrandLogo(")

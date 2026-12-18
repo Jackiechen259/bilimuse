@@ -1,14 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 启动页图标：#FB7299 粉圆底 + 白色小电视音符，比例与启动器图标可见区一致。 -->
+<!-- 启动页图标：透明底白色小电视音符，由主题 splash_background（#FB7299）铺满粉色背景。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <path
-        android:pathData="M54,18 a36,36 0 1,0 0,72 a36,36 0 1,0 0,-72"
-        android:fillColor="#FB7299" />
 
     <group
         android:pivotX="54"

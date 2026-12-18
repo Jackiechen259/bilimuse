@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#FB7299</color>
+    <!-- 启动页背景：与启动器图标一致的 B 站粉实底，搭配白色小电视音符。 -->
+    <color name="splash_background">#FB7299</color>
     <color name="app_background">#E6F1FB</color>
 </resources>
