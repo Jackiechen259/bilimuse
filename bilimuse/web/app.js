@@ -4,6 +4,7 @@ import {
   $,
   COVER_CURRENT_SIZE,
   COVER_THUMB_SIZE,
+  DEFAULT_PREFERENCES,
   FOLDER_PAGE_SIZE,
   MOTION_EASE_IN,
   MOTION_EASE_OUT,
@@ -36,6 +37,7 @@ import {
 } from './js/motion.js';
 import {
   applyCoverElement,
+  coverSizeUrl,
   resetCoverPrefetch,
   resolveCover,
   scheduleCoverPrefetch,
@@ -1503,12 +1505,15 @@ async function playTrackNow(track) {
 
 function togglePlay() {
   const audio = $('audio');
+  if (!audio.paused) {
+    audio.pause();
+    return;
+  }
   if (!state.current) {
     playIndex(state.index >= 0 ? state.index : 0);
     return;
   }
-  if (audio.paused) audio.play().catch(() => {});
-  else audio.pause();
+  audio.play().catch(() => {});
 }
 
 /** 底部播放条的大播放键：SVG 图标随播放状态切换，同时同步曲目行均衡器。 */
@@ -1665,14 +1670,21 @@ async function refreshStats() {
 function updateMediaSession() {
   if (!('mediaSession' in navigator) || !state.current) return;
   const t = state.current;
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: t.title,
-    artist: t.upper || 'B站收藏夹',
-    album: 'BiliMuse',
-    artwork: t.cover ? [{ src: coverSizeUrl(t.cover, 512), sizes: '512x512' }] : [],
-  });
-  navigator.mediaSession.setActionHandler('previoustrack', () => playNext(-1));
-  navigator.mediaSession.setActionHandler('nexttrack', () => playNext(1));
+  try {
+    if (typeof MediaMetadata === 'function') {
+      const artworkSrc = t.cover ? coverSizeUrl(t.cover, 512) : '';
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: t.title,
+        artist: t.upper || 'B站收藏夹',
+        album: 'BiliMuse',
+        artwork: artworkSrc ? [{ src: artworkSrc, sizes: '512x512' }] : [],
+      });
+    }
+    navigator.mediaSession.setActionHandler('previoustrack', () => playNext(-1));
+    navigator.mediaSession.setActionHandler('nexttrack', () => playNext(1));
+  } catch (err) {
+    console.warn('mediaSession 更新失败:', err);
+  }
 }
 
 /* ------------------------------------------------------------------ 播放详情 */
