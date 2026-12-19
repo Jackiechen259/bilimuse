@@ -64,3 +64,25 @@ def test_build_sidecar_sources_and_cross_triple_guard(monkeypatch):
     monkeypatch.setattr(build_sidecar, "rustc_host_triple", lambda: "x86_64-pc-windows-msvc")
     with pytest.raises(SystemExit):
         build_sidecar.host_triple()
+
+
+def test_release_workflow_caches_gradle_and_tolerates_registry_limits():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    # tag 触发时 setup-gradle 默认把缓存当成只读，必须显式允许写入，否则每次发布都冷启动下载依赖。
+    assert "cache-read-only: false" in workflow
+    # main 普通推送只跑校验与测试并预热缓存；只有 tag / workflow_dispatch 才进入发布流程。
+    assert "branches:" in workflow and "tags:" in workflow
+    assert "is_release" in workflow
+    # Maven Central 429 限流与网络抖动：CI 走官方镜像 + 失败重试脚本。
+    assert "BILIMUSE_MAVEN_MIRROR" in workflow
+    assert "maven-central.storage-download.googleapis.com" in workflow
+    assert "gradle-retry.sh" in workflow
+    retry_script = (ROOT / ".github" / "scripts" / "gradle-retry.sh").read_text(encoding="utf-8")
+    assert "Received status code 429" in retry_script
+    settings = (ROOT / "android" / "settings.gradle.kts").read_text(encoding="utf-8")
+    assert "BILIMUSE_MAVEN_MIRROR" in settings
+
+    # 草稿 Release 只创建/复用一次，Android 与桌面端并行上传到同一个 releaseId。
+    assert "gh release create" in workflow
+    assert "releaseId: ${{ needs.prepare.outputs.release_id }}" in workflow
+    assert "gh release upload" in workflow

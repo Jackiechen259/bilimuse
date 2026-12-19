@@ -340,9 +340,10 @@ cat .tauri/bilimuse.key.pub   # 填到 tauri.conf.json 的 plugins.updater.pubke
    git push origin v0.2.9
    ```
 
-3. `.github/workflows/release.yml` 会为 Linux / Windows / macOS 构建安装包，并由
-   `tauri-action` 生成带签名的 updater 产物和 `latest.json`，上传到一个**草稿**
-   Release。
+3. `.github/workflows/release.yml` 在普通 push 到 `main` 时只跑校验与测试；推 tag 或手动触发时，
+   `prepare` job 先创建（或复用）**草稿** Release，随后 `desktop` 与 `android` 并行构建。
+   Linux / Windows / macOS 安装包由 `tauri-action` 生成带签名的 updater 产物和 `latest.json`，
+   通过 `releaseId` 上传到同一个草稿 Release。
 4. 在 GitHub 上检查草稿 Release，确认 `.sig` / `latest.json` 等资产齐全后点击
    Publish。发布后 `latest.json` 才会出现在 `releases/latest/download/` 下。
 

@@ -319,11 +319,14 @@ base64 -w0 bilimuse-release.jks   # macOS 用：base64 -i bilimuse-release.jks
    git push origin v0.2.9
    ```
 
-3. `.github/workflows/release.yml` 的 `android` job 会：
+3. `.github/workflows/release.yml` 在普通 push 到 `main` 时只跑校验、测试并预热 Gradle 缓存；
+   推 tag 或手动触发时才创建/复用**草稿** Release，`android` job 会：
    - 从 tag 解析 `versionName=0.2.9`、`versionCode=209`
      （`major * 10000 + minor * 100 + patch`）；
-   - 用 JDK 17 构建 `:app:assembleRelease`（有 Secrets 就用正式签名）；
-   - 把 APK 命名为 `BiliMuse-android-0.2.9.apk`，上传到同一个**草稿** Release。
+   - 用 JDK 17 运行 `:app:testDebugUnitTest` 与 `:app:assembleRelease`（有 Secrets 就用正式签名）；
+   - CI 通过 `BILIMUSE_MAVEN_MIRROR`（默认 Google 托管的 Maven Central 镜像）解析依赖，
+     遇到 429 / 超时自动退避重试；
+   - 把 APK 命名为 `BiliMuse-android-0.2.9.apk`，连同 `.sha256` 上传到同一个**草稿** Release。
 4. 打开 GitHub 的草稿 Release，确认 APK 已上传，再点 **Publish release**。只有发布后，
    应用内检查才能看到它。
 5. 已安装旧版本的设备在下次冷启动（或手动检查）时会看到更新。
