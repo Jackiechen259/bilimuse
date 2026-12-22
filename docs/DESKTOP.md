@@ -336,8 +336,8 @@ cat .tauri/bilimuse.key.pub   # 填到 tauri.conf.json 的 plugins.updater.pubke
 2. 提交后打 tag 并推送：
 
    ```bash
-   git tag v0.2.9
-   git push origin v0.2.9
+   git tag v0.2.10
+   git push origin v0.2.10
    ```
 
 3. `.github/workflows/release.yml` 在普通 push 到 `main` 时只跑校验与测试；推 tag 或手动触发时，
