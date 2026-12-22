@@ -33,8 +33,8 @@ const READY_PREFIX: &str = "BILIMUSE_PORT=";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(40);
 const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 窗口底色跟墨色主题的网页 `--bg` 保持一致，避免首帧前闪一下白底。
-const WINDOW_BG: Color = Color(11, 11, 12, 255);
+/// 窗口底色跟默认淡蓝（sky）主题的网页 `--bg`（#e6f1fb）保持一致，避免首帧前闪黑底。
+const WINDOW_BG: Color = Color(230, 241, 251, 255);
 
 fn main() {
     let builder_result = tauri::Builder::default()
@@ -86,8 +86,9 @@ fn main() {
     });
 }
 
-/// 无边框窗口在 Windows 上的收尾：去掉 shadow 自带的 1px 白边，换成和界面
-/// 一致的深色描边，并显式要求 Windows 11 的圆角（旧系统会忽略这两个属性）。
+/// 无边框窗口在 Windows 上的收尾：用 DWMWA_COLOR_NONE 关闭系统默认的 1px 描边
+/// （避免在浅色/多主题下出现细黑边或白边），并显式要求 Windows 11 的圆角
+/// （旧系统会忽略这两个属性）。
 #[cfg(windows)]
 fn polish_window(window: &WebviewWindow) {
     use std::ffi::c_void;
@@ -105,8 +106,8 @@ fn polish_window(window: &WebviewWindow) {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWCP_ROUND: u32 = 2;
-    // COLORREF 是 0x00BBGGRR；对应墨色主题 --line 叠在 #0b0b0c 上的 #292929
-    const BORDER_COLOR: u32 = 0x0029_2929;
+    // DWMWA_COLOR_NONE：让 Windows 11 不绘制窗口 1px 外描边，仅保留阴影与圆角
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
     let Ok(hwnd) = window.hwnd() else { return };
     let hwnd = hwnd.0 as isize;
@@ -118,7 +119,7 @@ fn polish_window(window: &WebviewWindow) {
             &corner as *const u32 as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        let border = BORDER_COLOR;
+        let border = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,

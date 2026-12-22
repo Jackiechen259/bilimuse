@@ -87,8 +87,8 @@ Windows 上主窗口是 `decorations(false)` 的无边框窗口，系统标题�
 - 启动页带一条同样的迷你标题栏，边车还没起来时也能拖动/关闭窗口；进度光条贴着它的
   底边跑。
 - 阴影、圆角和描边交给 DWM 收尾：`shadow(true)` 负责无边框窗口的投影与 Win11 圆角，
-  再用 `DwmSetWindowAttribute` 把默认的 1px 白边换成界面里的 `#222834`（Win10 会忽略
-  这两个属性，不影响使用）。
+  再用 `DwmSetWindowAttribute` 配合 `DWMWA_COLOR_NONE` 关闭系统默认的 1px 外描边
+  （避免在浅色 / 多主题下出现细黑边或白边；Win10 会忽略这两个属性，不影响使用）。
 
 macOS / Linux 保留系统标题栏（traffic light、桌面环境手势都不动），页面按服务端注入的
 `is-windows` 隐藏自绘按钮；顶栏的玻璃工具条与搜索样式仍然保留。
